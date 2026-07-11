@@ -1441,8 +1441,8 @@ export default function App() {
                       <h3 className="font-serif font-black text-3xl">Student Login</h3>
                       <p className="text-xs font-mono text-black/50">Log in with Koha to load the protected eBook catalog.</p>
                       {loginError && <p className="text-xs font-mono font-bold text-red-700 bg-red-50 p-2">{loginError}</p>}
-                      <input type="text" value={loginCardnumber} onChange={(e) => setLoginCardnumber(e.target.value)} placeholder="Koha card number" className="w-full border border-black p-2.5 font-mono text-sm" required />
-                      <input type="password" value={loginPassword} onChange={(e) => setLoginPassword(e.target.value)} placeholder="Password" className="w-full border border-black p-2.5 font-mono text-sm" required />
+                      <input type="text" name="koha-cardnumber-primary" autoComplete="off" value={loginCardnumber} onChange={(e) => setLoginCardnumber(e.target.value)} placeholder="Koha card number" className="w-full border border-black p-2.5 font-mono text-sm" required />
+                      <input type="password" name="koha-password-primary" autoComplete="new-password" value={loginPassword} onChange={(e) => setLoginPassword(e.target.value)} placeholder="Password" className="w-full border border-black p-2.5 font-mono text-sm" required />
                       <button type="submit" disabled={isLoggingIn} className="w-full py-3 bg-[#121212] text-white font-mono text-sm uppercase font-bold">{isLoggingIn ? "Verifying with Koha..." : "Log In"}</button>
                     </form>
                   )
@@ -1503,8 +1503,7 @@ export default function App() {
                             <div>
                               <label className="block text-[10px] font-mono font-bold uppercase mb-1.5">Koha Card Number</label>
                               <input
-                                id="student-cardnumber"
-                                type="text"
+                                id="student-cardnumber" name="koha-cardnumber-book" autoComplete="off" type="text"
                                 value={loginCardnumber}
                                 onChange={(e) => setLoginCardnumber(e.target.value)}
                                 placeholder="e.g. student123"
@@ -1515,8 +1514,7 @@ export default function App() {
                             <div>
                               <label className="block text-[10px] font-mono font-bold uppercase mb-1.5">Password</label>
                               <input
-                                id="student-password"
-                                type="password"
+                                id="student-password" name="koha-password-book" autoComplete="new-password" type="password"
                                 value={loginPassword}
                                 onChange={(e) => setLoginPassword(e.target.value)}
                                 placeholder="••••••••"
@@ -1618,3 +1616,4 @@ export default function App() {
     </div>
   );
 }
+
