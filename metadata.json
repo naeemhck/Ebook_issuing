@@ -1,0 +1,6 @@
+{
+  "name": "Koha eBook Issuing Portal",
+  "description": "Controlled digital lending portal integrated with Koha REST API, secure eBook streaming reader, and librarian monitoring dashboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

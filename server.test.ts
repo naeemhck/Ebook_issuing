@@ -1,0 +1,30 @@
+import { beforeEach, afterAll, describe, expect, it } from "vitest";
+import request from "supertest";
+import fs from "fs";
+import path from "path";
+import { createApp } from "./server.js";
+import type { AppConfig } from "./server/config.js";
+
+const file = path.join(process.cwd(), "data-store.json");
+const original = fs.readFileSync(file, "utf8");
+const config: AppConfig = { nodeEnv: "test", port: 3000, kohaApiUrl: "http://koha.test/api/v1", kohaClientId: "", kohaClientSecret: "", useSimulatedKoha: true, sessionSecret: "test-secret-at-least-sixteen", sessionCookieName: "test_session", patronVerifyPath: "/public/patrons/{patronId}/holds", adminVerifyPath: "/patrons?_per_page=1", trustProxy: false };
+const emptyDb = () => ({ ebooks: [{ ebook_id: "eb-test", koha_biblio_id: "101", title: "Test", author: "Author", year: 2024, isbn: "x", pages: 10, file_ref: "missing.pdf", file_type: "PDF", download_allowed: false, access_policy: { issue_duration_days: 7, allowed_departments: ["All"] } }], ebook_issues: [], reading_history: [], download_logs: [], categories: [] });
+beforeEach(() => fs.writeFileSync(file, JSON.stringify(emptyDb()), "utf8"));
+afterAll(() => fs.writeFileSync(file, original, "utf8"));
+const patron = async (app: any, cardnumber = "student123") => { const agent = request.agent(app); await agent.post("/api/auth/patron/login").send({ cardnumber, password: "password" }).expect(200); return agent; };
+const librarian = async (app: any) => { const agent = request.agent(app); await agent.post("/api/auth/librarian/login").send({ username: "librarian", password: "password" }).expect(200); return agent; };
+
+describe("secure authentication", () => {
+  it("returns an anonymous auth status", async () => { const app = await createApp(config); const res = await request(app).get("/api/auth/me").expect(200); expect(res.body).toEqual({ authenticated: false, user: null }); });
+  it("rejects unauthenticated librarian routes", async () => { const app = await createApp(config); await request(app).get("/api/admin/config/status").expect(401); });
+  it("prevents a patron from using librarian routes", async () => { const app = await createApp(config); await (await patron(app)).get("/api/admin/config/status").expect(403); });
+  it("allows a librarian to use librarian routes", async () => { const app = await createApp(config); await (await librarian(app)).get("/api/admin/config/status").expect(200); });
+  it("rejects invalid patron credentials", async () => { const app = await createApp(config); await request(app).post("/api/auth/patron/login").send({ cardnumber: "student123", password: "wrong" }).expect(401); });
+  it("creates and restores a simulated patron session", async () => { const app = await createApp(config); const agent = await patron(app); const res = await agent.get("/api/auth/me").expect(200); expect(res.body.user.role).toBe("PATRON"); });
+  it("destroys a session on logout", async () => { const app = await createApp(config); const agent = await patron(app); await agent.post("/api/auth/logout").expect(204); expect((await agent.get("/api/auth/me")).body.authenticated).toBe(false); });
+  it("never exposes the client secret", async () => { const app = await createApp(config); const res = await (await librarian(app)).get("/api/admin/config/status").expect(200); expect(JSON.stringify(res.body)).not.toContain("kohaClientSecret"); });
+  it("rejects spoofed identity fields during issue creation", async () => { const app = await createApp(config); await (await patron(app)).post("/api/issues").send({ ebook_id: "eb-test", koha_patron_id: "victim" }).expect(400); });
+  it("prevents a patron from returning another patron's issue", async () => { const app = await createApp(config); const owner = await patron(app); const issue = (await owner.post("/api/issues").send({ ebook_id: "eb-test" }).expect(201)).body.issue; const other = await patron(app, "student789"); await other.post(`/api/issues/${issue.issue_id}/return`).expect(403); });
+  it("uses a 32-byte base64url reader token", async () => { const app = await createApp(config); const agent = await patron(app); const issue = (await agent.post("/api/issues").send({ ebook_id: "eb-test" })).body.issue; const res = await agent.post("/api/secure/request-token").send({ issue_id: issue.issue_id, ebook_id: "eb-test" }).expect(200); expect(res.body.token).toMatch(/^[A-Za-z0-9_-]{43}$/); });
+  it("does not issue a reader token for an expired issue", async () => { const app = await createApp(config); const agent = await patron(app); const issue = (await agent.post("/api/issues").send({ ebook_id: "eb-test" })).body.issue; const db = emptyDb(); db.ebook_issues.push({ ...issue, expires_at: new Date(0).toISOString() } as never); fs.writeFileSync(file, JSON.stringify(db), "utf8"); await agent.post("/api/secure/request-token").send({ issue_id: issue.issue_id }).expect(403); });
+});

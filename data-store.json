@@ -1,0 +1,11 @@
+{
+  "ebooks": [],
+  "ebook_issues": [],
+  "reading_history": [],
+  "download_logs": [],
+  "categories": [
+    { "category_id": "cat-1", "name": "Undergraduate", "department_access": ["Computer Science", "Software Engineering", "Electrical Engineering"] },
+    { "category_id": "cat-2", "name": "Postgraduate", "department_access": ["All"] },
+    { "category_id": "cat-3", "name": "Faculty", "department_access": ["All"] }
+  ]
+}
