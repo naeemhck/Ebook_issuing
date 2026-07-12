@@ -11,6 +11,14 @@
     "lint": "tsc --noEmit"
     ,"test": "vitest run"
     ,"test:watch": "vitest"
+    ,"prisma:generate": "prisma generate"
+    ,"prisma:migrate:dev": "prisma migrate dev"
+    ,"prisma:migrate:deploy": "prisma migrate deploy"
+    ,"prisma:studio": "prisma studio"
+    ,"db:seed": "tsx prisma/seed.ts"
+    ,"db:import-legacy": "tsx scripts/importLegacyData.ts"
+    ,"db:import-legacy:dry": "tsx scripts/importLegacyData.ts --dry-run"
+    ,"koha:probe-patron-auth": "tsx scripts/probeKohaPatronAuth.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -26,6 +34,9 @@
     "express-rate-limit": "^7.5.1",
     "helmet": "^8.1.0",
     "zod": "^3.25.76",
+    "@prisma/client": "^6.16.0",
+    "pg": "^8.16.3",
+    "connect-pg-simple": "^10.0.0",
     "motion": "^12.23.24"
   },
   "devDependencies": {
@@ -41,5 +52,7 @@
     ,"@types/supertest": "^6.0.3"
     ,"supertest": "^7.1.4"
     ,"vitest": "^3.2.4"
+    ,"prisma": "^6.16.0"
+    ,"@types/connect-pg-simple": "^7.0.3"
   }
 }

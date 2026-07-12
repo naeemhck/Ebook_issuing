@@ -1,0 +1,204 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum EbookStatus {
+  DRAFT
+  ACTIVE
+  SUSPENDED
+  ARCHIVED
+}
+
+enum IssueStatus {
+  ACTIVE
+  EXPIRED
+  RETURNED
+  REVOKED
+}
+
+enum AccessResult {
+  ALLOWED
+  DENIED
+}
+
+enum AccessEventType {
+  ISSUE_CREATED
+  READER_OPENED
+  READER_DENIED
+  ISSUE_RETURNED
+  ISSUE_EXPIRED
+  ISSUE_REVOKED
+  DOWNLOAD_ATTEMPTED
+  PROGRESS_UPDATED
+}
+
+enum AuditAction {
+  EBOOK_CREATED
+  EBOOK_UPDATED
+  EBOOK_DELETED
+  EBOOK_ACTIVATED
+  EBOOK_SUSPENDED
+  ISSUE_REVOKED
+  POLICY_CREATED
+  POLICY_UPDATED
+  POLICY_DELETED
+}
+
+model Ebook {
+  id                 String        @id @default(uuid()) @map("id")
+  kohaBiblioId       Int           @unique @map("koha_biblio_id")
+  titleCache         String?       @map("title_cache")
+  authorCache        String?       @map("author_cache")
+  yearCache          Int?          @map("year_cache")
+  isbnCache          String?       @map("isbn_cache")
+  pagesCache         Int?          @map("pages_cache")
+  storageKey         String        @map("storage_key")
+  originalFilename   String?       @map("original_filename")
+  mimeType           String        @default("application/pdf") @map("mime_type")
+  fileSizeBytes      BigInt?       @map("file_size_bytes")
+  checksumSha256     String?       @map("checksum_sha256")
+  loanDays           Int           @default(14) @map("loan_days")
+  maxConcurrentLoans Int           @default(1) @map("max_concurrent_loans")
+  maxRenewals        Int           @default(0) @map("max_renewals")
+  downloadAllowed    Boolean       @default(false) @map("download_allowed")
+  status             EbookStatus   @default(ACTIVE)
+  accessPolicyId     String?       @map("access_policy_id")
+  createdBy          String?       @map("created_by")
+  createdAt          DateTime      @default(now()) @map("created_at")
+  updatedAt          DateTime      @updatedAt @map("updated_at")
+  accessPolicy       AccessPolicy? @relation(fields: [accessPolicyId], references: [id], onDelete: SetNull)
+  issues             EbookIssue[]
+  accessEvents       AccessEvent[]
+
+  @@index([status])
+  @@map("ebooks")
+}
+
+model AccessPolicy {
+  id                   String   @id @default(uuid())
+  name                 String   @unique
+  allowedCategoryCodes String[] @default([]) @map("allowed_category_codes")
+  allowedBranchCodes   String[] @default([]) @map("allowed_branch_codes")
+  allowedDepartments   String[] @default(["All"]) @map("allowed_departments")
+  loanDays             Int      @map("loan_days")
+  maxActiveLoans       Int      @default(1) @map("max_active_loans")
+  renewalAllowed       Boolean  @default(false) @map("renewal_allowed")
+  downloadAllowed      Boolean  @default(false) @map("download_allowed")
+  createdAt            DateTime @default(now()) @map("created_at")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+  ebooks               Ebook[]
+
+  @@map("access_policies")
+}
+
+model EbookIssue {
+  id                         String           @id @default(uuid())
+  ebookId                    String           @map("ebook_id")
+  kohaPatronId               Int              @map("koha_patron_id")
+  patronNameSnapshot         String?          @map("patron_name_snapshot")
+  patronCategoryCodeSnapshot String?          @map("patron_category_code_snapshot")
+  departmentSnapshot         String?          @map("department_snapshot")
+  branchCodeSnapshot         String?          @map("branch_code_snapshot")
+  issuedAt                   DateTime         @default(now()) @map("issued_at")
+  expiresAt                  DateTime         @map("expires_at")
+  returnedAt                 DateTime?        @map("returned_at")
+  revokedAt                  DateTime?        @map("revoked_at")
+  renewalCount               Int              @default(0) @map("renewal_count")
+  status                     IssueStatus      @default(ACTIVE)
+  createdAt                  DateTime         @default(now()) @map("created_at")
+  updatedAt                  DateTime         @updatedAt @map("updated_at")
+  ebook                      Ebook            @relation(fields: [ebookId], references: [id], onDelete: Restrict)
+  readerSessions             ReaderSession[]
+  readingProgress            ReadingProgress?
+  accessEvents               AccessEvent[]
+  downloadLogs               DownloadLog[]
+
+  @@index([kohaPatronId])
+  @@index([ebookId])
+  @@index([status])
+  @@index([expiresAt])
+  @@index([kohaPatronId, status])
+  @@index([ebookId, status])
+  @@map("ebook_issues")
+}
+
+model ReaderSession {
+  id             String     @id @default(uuid())
+  issueId        String     @map("issue_id")
+  tokenHash      String     @unique @map("token_hash")
+  expiresAt      DateTime   @map("expires_at")
+  revokedAt      DateTime?  @map("revoked_at")
+  lastActivityAt DateTime?  @map("last_activity_at")
+  createdAt      DateTime   @default(now()) @map("created_at")
+  issue          EbookIssue @relation(fields: [issueId], references: [id], onDelete: Cascade)
+
+  @@index([issueId])
+  @@index([expiresAt])
+  @@map("reader_sessions")
+}
+
+model ReadingProgress {
+  id            String     @id @default(uuid())
+  issueId       String     @unique @map("issue_id")
+  locationType  String     @map("location_type")
+  locationValue String     @map("location_value")
+  totalSeconds  Int        @default(0) @map("total_seconds")
+  lastOpenedAt  DateTime?  @map("last_opened_at")
+  createdAt     DateTime   @default(now()) @map("created_at")
+  updatedAt     DateTime   @updatedAt @map("updated_at")
+  issue         EbookIssue @relation(fields: [issueId], references: [id], onDelete: Cascade)
+
+  @@map("reading_progress")
+}
+
+model AccessEvent {
+  id           String          @id @default(uuid())
+  issueId      String?         @map("issue_id")
+  ebookId      String?         @map("ebook_id")
+  kohaPatronId Int?            @map("koha_patron_id")
+  eventType    AccessEventType @map("event_type")
+  result       AccessResult
+  reasonCode   String?         @map("reason_code")
+  createdAt    DateTime        @default(now()) @map("created_at")
+  issue        EbookIssue?     @relation(fields: [issueId], references: [id], onDelete: SetNull)
+  ebook        Ebook?          @relation(fields: [ebookId], references: [id], onDelete: SetNull)
+
+  @@index([issueId])
+  @@index([ebookId])
+  @@index([kohaPatronId])
+  @@index([createdAt])
+  @@index([eventType])
+  @@map("access_events")
+}
+
+model DownloadLog {
+  id            String     @id @default(uuid())
+  issueId       String     @map("issue_id")
+  allowed       Boolean
+  reasonCode    String?    @map("reason_code")
+  downloadedAt  DateTime   @default(now()) @map("downloaded_at")
+  ipAddressHash String?    @map("ip_address_hash")
+  issue         EbookIssue @relation(fields: [issueId], references: [id], onDelete: Restrict)
+
+  @@index([issueId])
+  @@index([downloadedAt])
+  @@map("download_logs")
+}
+
+model AdminAuditLog {
+  id            String      @id @default(uuid())
+  actorUsername String      @map("actor_username")
+  action        AuditAction
+  entityType    String      @map("entity_type")
+  entityId      String?     @map("entity_id")
+  details       Json?
+  createdAt     DateTime    @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("admin_audit_logs")
+}

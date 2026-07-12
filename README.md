@@ -1,33 +1,58 @@
 # Koha-integrated eBook portal
 
-React 19, Vite, TypeScript, and Express portal for Koha 26.05 bibliographic and patron integration. Node.js 20 or newer is required.
+React 19, Vite, TypeScript, Express, Prisma, and PostgreSQL portal for Koha 26.05. Node.js 20+ and PostgreSQL 15+ are required. Koha remains the source of truth for patrons, authentication, status, categories, and bibliographic metadata. PostgreSQL stores only portal records and limited issue-time patron snapshots; PDF/EPUB files remain in protected filesystem storage.
 
-## Install and run
+## Database setup
 
-1. Run `npm install`.
-2. Copy `.env.example` to `.env` and replace placeholders locally. Never commit `.env`.
-3. Run `npm run dev`.
+Create separate development and test databases and roles with only the permissions they require. Copy `.env.example` to `.env`, set `DATABASE_URL` for development and `TEST_DATABASE_URL` for automated database tests, and set a strong `SESSION_SECRET`. Never point `TEST_DATABASE_URL` at development or production: database integration tests may clear test data.
 
-Required configuration: `KOHA_API_URL` and a 16+ character `SESSION_SECRET`. Real mode also requires `KOHA_CLIENT_ID` and `KOHA_CLIENT_SECRET`. Optional settings include `PORT`, `SESSION_COOKIE_NAME`, `KOHA_PATRON_VERIFY_PATH`, `KOHA_ADMIN_VERIFY_PATH`, and `TRUST_PROXY`.
+```text
+npm install
+npm run prisma:generate
+npm run prisma:migrate:dev -- --name initial_portal_database
+npm run dev
+```
 
-For simulated development set `KOHA_USE_SIMULATED=true`; patrons include `student123` / `password`, and the librarian is `librarian` / `password`. For real Koha set it to `false` and provide an OAuth2 client ID and secret. Start the portal, sign in as a librarian, then use `GET /api/admin/koha/health` (or the browser/network inspector while opening connection status) to test service connectivity.
+Production deploys should run `npm run prisma:migrate:deploy` after a verified backup. Use `npm run prisma:studio` only from a trusted administrative environment.
 
-## Authentication
+The `portal_sessions` table is created by the versioned migration and used by `connect-pg-simple`; sessions therefore survive application restarts. Changing `SESSION_TABLE_NAME` requires a corresponding reviewed migration. Normal runtime fails closed if PostgreSQL is unavailable and never falls back to MemoryStore. MemoryStore exists only for isolated unit tests.
 
-Patron login first uses the OAuth2 service account to locate the patron by `cardnumber`, then `userid`, obtains the real `patron_id`, and verifies the submitted password with HTTP Basic against `KOHA_PATRON_VERIFY_PATH`. Librarian login uses the librarian's own HTTP Basic credentials against `KOHA_ADMIN_VERIFY_PATH`; it never compares them to OAuth client credentials. Successful logins regenerate an HTTP-only server session. The browser restores identity using `/api/auth/me`.
+## Legacy JSON migration
 
-The default patron path `/public/patrons/{patronId}/holds` and librarian path `/patrons?_per_page=1` are configurable adapters. They must be confirmed against the local Koha 26.05 OpenAPI document and the permissions of the real test accounts. This development environment did not provide access to that document, so live authentication has not been claimed as verified.
+Back up PostgreSQL and retain `data-store.json`, then run:
 
-## Local Koha 26.05 checklist
+```text
+npm run db:import-legacy:dry
+npm run db:import-legacy
+```
 
-- Open the Koha REST API Swagger/OpenAPI document and confirm both verification endpoints return 2xx for valid credentials and non-2xx for invalid credentials.
-- Confirm the OAuth client can search patrons and fetch biblios.
-- Confirm a limited staff account can access the configured librarian verification endpoint; 403 is intentionally rejected.
-- Log in as a real patron and verify `/api/auth/me` contains the expected safe patron mapping.
-- Log in as a librarian and call `/api/admin/koha/health`; confirm no token or secret is returned.
+The importer validates rows, ignores legacy configuration/secrets, upserts eBooks by Koha biblio ID, reports invalid/skipped rows, and creates a timestamped source backup before writes. Runtime code never reads or modifies the JSON file.
 
-## Validation
+## Authentication and jobs
 
-Run `npm run lint`, `npm test`, and `npm run build`.
+Patron and librarian authentication remains Koha-backed. OAuth2 service credentials locate patrons and call Koha's narrowly permissioned `/auth/password/validation` operation; librarian credentials continue to use the configured Basic-auth staff verification adapter. Submitted passwords are never persisted. Successful authentication is held in the PostgreSQL-backed Express session.
 
-The JSON datastore, Express MemoryStore, base64 upload, and in-memory reader tokens are development-only. PostgreSQL-backed persistence, production session storage, multipart/object storage, and the real PDF.js reader belong to later phases. PostgreSQL and PDF.js are intentionally not implemented here.
+When `ISSUE_EXPIRY_JOB_ENABLED=true`, a non-overlapping job expires overdue issues, revokes reader sessions, and records access events at `ISSUE_EXPIRY_JOB_INTERVAL_MS`. Stream validation independently checks issue and reader-session expiry. Multi-instance production will require a distributed scheduler/leader lock.
+
+## Validation and migration checklist
+
+- Verify a current PostgreSQL backup and restore procedure.
+- Confirm `DATABASE_URL` and `TEST_DATABASE_URL` name different databases.
+- Run `npm run prisma:generate`.
+- Review `prisma/migrations/*/migration.sql`, including constraints and partial indexes.
+- Run `npm run prisma:migrate:dev -- --name initial_portal_database` locally.
+- Run the legacy dry run, review all skipped/error counts, then import.
+- Run `npm run lint`, `npm test`, and `npm run build`.
+- Test `/api/health` and librarian-only `/api/admin/database/health`.
+- Restart the server and verify session/eBook/issue persistence.
+- In production, back up first and run `npm run prisma:migrate:deploy`.
+
+## Troubleshooting
+
+- Cannot connect: verify PostgreSQL is running, hostname/port/firewall are correct, and the role can connect to the selected database.
+- Migration failure: stop, retain the error, restore if necessary, and inspect migration history; do not manually mark a failed migration successful without reconciliation.
+- Session table missing: apply migrations and confirm `SESSION_TABLE_NAME` matches the migrated table.
+- Prisma client not generated: run `npm run prisma:generate` after installing dependencies or changing the schema.
+- Legacy validation errors: run the dry mode, correct or explicitly exclude invalid source rows, and rerun; rows are never silently discarded.
+
+Current file upload remains temporary base64/filesystem storage. PostgreSQL does not contain document binaries. PDF.js, object storage, production deployment, and multi-instance scheduling remain later phases; this project is not production-ready.

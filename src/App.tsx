@@ -29,6 +29,11 @@ import {
 } from "lucide-react";
 import { Ebook, EbookIssue, ReadingHistory, DownloadLog, KohaPatron, KohaConfig } from "./types";
 
+async function safeResponseJson(response: Response) {
+  const contentType = response.headers.get("content-type") ?? "";
+  return contentType.includes("application/json") ? response.json() : null;
+}
+
 export default function App() {
   // Portal Mode: "landing" | "admin" | "student"
   const [portalMode, setPortalMode] = useState<"landing" | "admin" | "student">("landing");
@@ -239,9 +244,12 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ cardnumber: loginCardnumber, password: loginPassword })
       });
-      const data = await res.json();
+      const data = await safeResponseJson(res);
       if (res.ok && data.authenticated) {
-        setCurrentPatron(data.user);
+        const meResponse = await fetch("/api/auth/me", { credentials: "include" });
+        const me = await safeResponseJson(meResponse);
+        if (!meResponse.ok || !me?.authenticated || me.user?.role !== "PATRON") throw new Error("SESSION_NOT_PERSISTED");
+        setCurrentPatron(me.user);
         setLoginPassword("");
         triggerNotification(`Welcome, ${data.user.firstname} ${data.user.surname}!`);
         // Check if there is an active loan for the currently selected book in OPAC
@@ -249,10 +257,10 @@ export default function App() {
           checkActiveLoan(selectedOpacBook.koha_biblio_id);
         }
       } else {
-        setLoginError(data.error?.message || "Authentication failed. Check your card number or password.");
+        setLoginError(data?.error?.message || "Authentication failed. Please try again.");
       }
     } catch (err) {
-      setLoginError("Could not connect to the authentication server.");
+      setLoginError(err instanceof Error && err.message === "SESSION_NOT_PERSISTED" ? "Koha authentication succeeded, but the portal session was not saved." : "The authentication service could not be reached.");
     } finally {
       setIsLoggingIn(false);
     }
@@ -270,8 +278,11 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username: adminLoginUser, password: adminLoginPass })
       });
-      const data = await res.json();
+      const data = await safeResponseJson(res);
       if (res.ok && data.authenticated) {
+        const meResponse = await fetch("/api/auth/me", { credentials: "include" });
+        const me = await safeResponseJson(meResponse);
+        if (!meResponse.ok || !me?.authenticated || me.user?.role !== "LIBRARIAN") throw new Error("SESSION_NOT_PERSISTED");
         setAdminAuthenticated(true);
         fetchEbooks();
         fetchIssues();
@@ -279,35 +290,29 @@ export default function App() {
         fetchConfig();
         triggerNotification(`Welcome, ${adminLoginUser}! Admin console unlocked.`);
       } else {
-        setAdminLoginError(data.error?.message || "Invalid Koha staff credentials.");
+        setAdminLoginError(data?.error?.message || "Invalid Koha staff credentials.");
       }
     } catch (err) {
-      setAdminLoginError("Could not connect to the server. Is the Koha VM online?");
+      setAdminLoginError(err instanceof Error && err.message === "SESSION_NOT_PERSISTED" ? "Koha authentication succeeded, but the portal session was not saved." : "The authentication service could not be reached.");
     } finally {
       setIsAdminLoggingIn(false);
     }
   };
 
   // Sign out admin
-  const logout = async () => { await fetch("/api/auth/logout", { method: "POST", credentials: "include" }); };
+  const logout = async () => {
+    const response = await fetch("/api/auth/logout", { method: "POST", credentials: "include" });
+    if (!response.ok) throw new Error((await safeResponseJson(response))?.error?.message || "Logout failed.");
+  };
   const handleAdminLogout = async () => {
-    await logout();
-    setAdminAuthenticated(false);
-    setAdminLoginUser("");
-    setAdminLoginPass("");
-    setPortalMode("landing");
+    try { await logout(); } catch (error) { triggerNotification(error instanceof Error ? error.message : "Logout failed.", "error"); }
+    finally { setAdminAuthenticated(false); setAdminLoginUser(""); setAdminLoginPass(""); setPortalMode("landing"); }
   };
 
   // Sign out patron
   const handlePatronLogout = async () => {
-    await logout();
-    setCurrentPatron(null);
-    setPatronActiveLoan(null);
-    setLoginCardnumber("");
-    setLoginPassword("");
-    setLoginError("");
-    setSelectedOpacBook(null);
-    triggerNotification("Logged out of student session");
+    try { await logout(); } catch (error) { triggerNotification(error instanceof Error ? error.message : "Logout failed.", "error"); }
+    finally { setCurrentPatron(null); setPatronActiveLoan(null); setLoginCardnumber(""); setLoginPassword(""); setLoginError(""); setSelectedOpacBook(null); setPortalMode("landing"); }
   };
 
   // Check if current patron has an active loan for this book

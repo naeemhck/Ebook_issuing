@@ -17,9 +17,18 @@ const schema = z.object({
   KOHA_USE_SIMULATED: booleanValue.default("false"),
   SESSION_SECRET: z.string().min(16),
   SESSION_COOKIE_NAME: z.string().min(1).default("ebook_portal_session"),
-  KOHA_PATRON_VERIFY_PATH: z.string().startsWith("/").default("/public/patrons/{patronId}/holds"),
+  KOHA_PATRON_VERIFY_PATH: z.string().startsWith("/").refine(value => !value.includes("/api/v1"), "must be relative to KOHA_API_URL and must not contain /api/v1").default("/auth/password/validation"),
+  KOHA_PATRON_AUTH_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
   KOHA_ADMIN_VERIFY_PATH: z.string().startsWith("/").default("/patrons?_per_page=1"),
   TRUST_PROXY: booleanValue.default("false")
+  ,DATABASE_URL: z.string().url()
+  ,TEST_DATABASE_URL: z.string().url().optional()
+  ,DATABASE_POOL_MAX: z.coerce.number().int().positive().default(10)
+  ,DATABASE_SSL: booleanValue.default("false")
+  ,SESSION_TABLE_NAME: z.string().regex(/^[a-zA-Z_][a-zA-Z0-9_]*$/).default("portal_sessions")
+  ,ISSUE_EXPIRY_JOB_ENABLED: booleanValue.default("true")
+  ,ISSUE_EXPIRY_JOB_INTERVAL_MS: z.coerce.number().int().min(1000).default(60000)
+  ,LEGACY_DATA_FILE: z.string().default("./data-store.json")
 });
 
 export type AppConfig = {
@@ -32,8 +41,11 @@ export type AppConfig = {
   sessionSecret: string;
   sessionCookieName: string;
   patronVerifyPath: string;
+  patronAuthTimeoutMs?: number;
   adminVerifyPath: string;
   trustProxy: boolean;
+  databaseUrl: string; testDatabaseUrl?: string; databasePoolMax: number; databaseSsl: boolean;
+  sessionTableName: string; issueExpiryJobEnabled: boolean; issueExpiryJobIntervalMs: number; legacyDataFile: string;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -51,7 +63,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     kohaApiUrl: value.KOHA_API_URL.replace(/\/+$/, ""),
     kohaClientId: value.KOHA_CLIENT_ID, kohaClientSecret: value.KOHA_CLIENT_SECRET,
     useSimulatedKoha: value.KOHA_USE_SIMULATED, sessionSecret: value.SESSION_SECRET,
-    sessionCookieName: value.SESSION_COOKIE_NAME, patronVerifyPath: value.KOHA_PATRON_VERIFY_PATH,
-    adminVerifyPath: value.KOHA_ADMIN_VERIFY_PATH, trustProxy: value.TRUST_PROXY
+    sessionCookieName: value.SESSION_COOKIE_NAME, patronVerifyPath: value.KOHA_PATRON_VERIFY_PATH, patronAuthTimeoutMs: value.KOHA_PATRON_AUTH_TIMEOUT_MS,
+    adminVerifyPath: value.KOHA_ADMIN_VERIFY_PATH, trustProxy: value.TRUST_PROXY,
+    databaseUrl: value.DATABASE_URL, testDatabaseUrl: value.TEST_DATABASE_URL,
+    databasePoolMax: value.DATABASE_POOL_MAX, databaseSsl: value.DATABASE_SSL,
+    sessionTableName: value.SESSION_TABLE_NAME, issueExpiryJobEnabled: value.ISSUE_EXPIRY_JOB_ENABLED,
+    issueExpiryJobIntervalMs: value.ISSUE_EXPIRY_JOB_INTERVAL_MS, legacyDataFile: value.LEGACY_DATA_FILE
   };
 }
