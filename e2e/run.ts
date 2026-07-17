@@ -8,7 +8,7 @@ const require = createRequire(import.meta.url);
 function run(cli: string, args: string[]) {
   const result = spawnSync(process.execPath, [require.resolve(cli), ...args], { cwd: process.cwd(), env, stdio: "inherit" });
   if (result.error) throw result.error;
-  if (result.status !== 0) process.exit(result.status ?? 1);
+  if (result.status !== 0) throw Object.assign(new Error(`${cli} exited with status ${result.status ?? 1}.`), { exitCode: result.status ?? 1 });
 }
 async function waitForServer() {
   for (let attempt = 0; attempt < 60; attempt++) {
@@ -25,7 +25,9 @@ try {
   await waitForServer();
   run("@playwright/test/cli", ["test", ...process.argv.slice(2)]);
 } finally {
-  server.kill();
-  await Promise.race([new Promise(resolve => server.once("exit", resolve)), new Promise(resolve => setTimeout(resolve, 3_000))]);
-  if (server.exitCode === null && process.platform === "win32") spawnSync("taskkill", ["/pid", String(server.pid), "/t", "/f"], { stdio: "ignore" });
+  if (server.exitCode === null) {
+    const exited = new Promise<void>((resolve) => server.once("exit", () => resolve()));
+    server.kill();
+    await exited;
+  }
 }
