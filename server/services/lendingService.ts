@@ -1,6 +1,7 @@
 import { AccessEventType, AccessResult, EbookStatus, IssueStatus, Prisma } from "@prisma/client";
 import { prisma } from "../db/prisma.js";
 import type { SafePatronUser } from "../koha/kohaTypes.js";
+import { returnLoan } from "./loanLifecycleService.js";
 export class LendingError extends Error { constructor(public code: string, public status: number, message: string) { super(message); } }
 export async function createIssue(ebookId: string, user: SafePatronUser) {
   for (let attempt = 0; attempt < 3; attempt++) try {
@@ -21,4 +22,7 @@ export async function createIssue(ebookId: string, user: SafePatronUser) {
   } catch (e: any) { if (e?.code === "P2034" && attempt < 2) continue; throw e; }
   throw new LendingError("TRANSACTION_FAILED", 503, "Issue creation could not be completed.");
 }
-export async function closeIssue(id: string, user: any) { return prisma.$transaction(async (tx) => { const issue = await tx.ebookIssue.findUnique({ where: { id } }); if (!issue) throw new LendingError("ISSUE_NOT_FOUND", 404, "Issue not found."); if (user.role === "PATRON" && issue.kohaPatronId !== Number(user.kohaPatronId)) throw new LendingError("ISSUE_NOT_OWNED", 403, "This issue belongs to another patron."); if (issue.status !== IssueStatus.ACTIVE) return issue; const now = new Date(); const updated = await tx.ebookIssue.update({ where: { id }, data: { status: IssueStatus.RETURNED, returnedAt: now } }); await tx.readerSession.updateMany({ where: { issueId: id, revokedAt: null }, data: { revokedAt: now } }); await tx.accessEvent.create({ data: { issueId: id, ebookId: issue.ebookId, kohaPatronId: issue.kohaPatronId, eventType: AccessEventType.ISSUE_RETURNED, result: AccessResult.ALLOWED } }); return updated; }); }
+export async function closeIssue(id: string, user: any) {
+  const result = await returnLoan({ loanId: id, patronId: user.kohaPatronId, allowLibrarian: user.role === "LIBRARIAN" });
+  return result.loan;
+}

@@ -1,6 +1,6 @@
 import type { AppConfig } from "../config.js";
 import { KohaError } from "./kohaErrors.js";
-import type { KohaPatronRecord, SafePatronUser } from "./kohaTypes.js";
+import type { KohaBiblioSearchPage, KohaBiblioSearchRecord, KohaPatronRecord, SafePatronUser } from "./kohaTypes.js";
 
 const mockPatrons = [
   { patron_id: "1", cardnumber: "student123", userid: "student123", password: "password", firstname: "Farhan", surname: "Naeem", category_id: "Undergraduate", branch_id: "MAIN", email: "farhan.naeem@university.edu", department: "Computer Science" },
@@ -10,13 +10,22 @@ const mockPatrons = [
 
 export class KohaClient {
   private token?: { value: string; expiresAt: number };
+  private tokenRefresh?: Promise<string>;
   constructor(private config: AppConfig) {}
 
   async getServiceAccessToken(): Promise<string> {
     if (this.config.useSimulatedKoha) return "simulated";
-    if (this.token && this.token.expiresAt > Date.now() + 30_000) return this.token.value;
+    const skewMs = this.config.kohaOauthRefreshSkewSeconds * 1000;
+    if (this.token && this.token.expiresAt > Date.now() + skewMs) return this.token.value;
+    if (this.tokenRefresh) return this.tokenRefresh;
+    this.tokenRefresh = this.fetchServiceAccessToken();
+    try { return await this.tokenRefresh; }
+    finally { this.tokenRefresh = undefined; }
+  }
+
+  private async fetchServiceAccessToken(): Promise<string> {
     try {
-      const response = await fetch(`${this.config.kohaApiUrl}/oauth/token`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "client_credentials", client_id: this.config.kohaClientId, client_secret: this.config.kohaClientSecret }), signal: AbortSignal.timeout(30000) });
+      const response = await fetch(`${this.config.kohaApiUrl}${this.config.kohaOauthTokenPath}`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "client_credentials", client_id: this.config.kohaClientId, client_secret: this.config.kohaClientSecret }), signal: AbortSignal.timeout(this.config.kohaFileRequestTimeoutMs) });
       if (!response.ok) throw new KohaError("KOHA_OAUTH_ERROR", `Koha OAuth request failed with status ${response.status}.`, response.status);
       const body = await response.json() as { access_token?: string; expires_in?: number };
       if (!body.access_token) throw new KohaError("KOHA_OAUTH_ERROR", "Koha OAuth response did not contain an access token.");
@@ -95,6 +104,8 @@ export class KohaClient {
     if (response.status === 403) throw new KohaError("KOHA_PATRON_AUTH_ENDPOINT_FORBIDDEN", "Patron authentication is temporarily unavailable because the Koha verification endpoint is not configured for patron access.", 403);
     throw new KohaError("KOHA_AUTH_RESPONSE_INVALID", "Koha returned an unexpected patron authentication response.", response.status);
   }
+
+  clearServiceAccessToken() { this.token = undefined; }
   async authenticatePatron(cardnumber: string, password: string): Promise<SafePatronUser | null> {
     let identifierType: "cardnumber" | "userid" = "cardnumber";
     let patron = await this.findPatronByCardnumber(cardnumber);
@@ -116,6 +127,29 @@ export class KohaClient {
     const response = await fetch(`${this.config.kohaApiUrl}/biblios/${encodeURIComponent(id)}`, { headers: await this.getServiceHeaders(), signal: AbortSignal.timeout(30000) });
     if (!response.ok) throw new KohaError("KOHA_UNAVAILABLE", `Koha biblio request failed with status ${response.status}.`, response.status);
     return response.json();
+  }
+  async searchBiblios(query: string, page: number, limit: number, retry = true): Promise<KohaBiblioSearchPage> {
+    if (this.config.useSimulatedKoha) {
+      const records = [1,2,3].map(id=>({biblio_id:id,title:`Koha Bibliographic Record #${id}`,author:"Unknown Library Contributor",isbn:`978-01234-${id}`,publication_year:"2024",publisher:"University Press"}));
+      const matching=records.filter(record=>[record.title,record.author,record.isbn].some(value=>value.toLowerCase().includes(query.toLowerCase())));
+      return {records:matching.slice((page-1)*limit,page*limit),total:matching.length};
+    }
+    const escaped=query.replace(/[\\%_]/g,value=>`\\${value}`);
+    const q=JSON.stringify({"-or":[{"me.title":{"like":`%${escaped}%`}},{"me.author":{"like":`%${escaped}%`}},{"biblioitem.isbn":{"like":`%${escaped}%`}}]});
+    const params=new URLSearchParams({q,_match:"contains",_page:String(page),_per_page:String(limit)});
+    let response:Response;
+    try { response=await fetch(`${this.config.kohaApiUrl}/biblios?${params}`,{headers:await this.getServiceHeaders(),signal:AbortSignal.timeout(this.config.kohaFileRequestTimeoutMs)}); }
+    catch(error){if(error instanceof DOMException&&error.name==="TimeoutError")throw new KohaError("KOHA_TIMEOUT","Koha catalogue search timed out.",504);throw new KohaError("KOHA_UNAVAILABLE","Koha catalogue search is unavailable.",503);}
+    if(response.status===401&&retry){this.clearServiceAccessToken();return this.searchBiblios(query,page,limit,false);}
+    if(response.status===401||response.status===403)throw new KohaError("KOHA_PERMISSION_DENIED","The Koha service account cannot search the catalogue.",response.status);
+    if(response.status===404)throw new KohaError("KOHA_ENDPOINT_NOT_FOUND","The Koha catalogue search endpoint was not found.",404);
+    if(!response.ok)throw new KohaError("KOHA_UNAVAILABLE","Koha catalogue search failed.",response.status);
+    let raw:unknown;try{raw=await response.json();}catch{throw new KohaError("KOHA_CATALOG_RESPONSE_INVALID","Koha returned an invalid catalogue response.",502);}
+    if(!Array.isArray(raw))throw new KohaError("KOHA_CATALOG_RESPONSE_INVALID","Koha returned an invalid catalogue response.",502);
+    const records:KohaBiblioSearchRecord[]=[];
+    for(const item of raw as any[]){const biblioId=Number(item?.biblio_id);const title=String(item?.title??"").trim();if(!Number.isSafeInteger(biblioId)||biblioId<=0||!title)continue;records.push({biblio_id:biblioId,title,author:item?.author==null?null:String(item.author),isbn:item?.isbn??item?.biblioitem?.isbn??null,publication_year:item?.publication_year??item?.biblioitem?.publication_year??null,publisher:item?.publisher??item?.biblioitem?.publisher??null});}
+    const totalHeader=response.headers.get("x-total-count");const total=totalHeader&&/^\d+$/.test(totalHeader)?Number(totalHeader):records.length;
+    return {records,total};
   }
   async healthCheck() { await this.getServiceAccessToken(); const response = await fetch(`${this.config.kohaApiUrl}${this.config.adminVerifyPath}`, { headers: await this.getServiceHeaders(), signal: AbortSignal.timeout(30000) }); return response.ok; }
 }

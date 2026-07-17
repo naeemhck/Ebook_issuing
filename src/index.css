@@ -1,1 +1,93 @@
 @import "tailwindcss";
+
+:root {
+  /* Institutional tokens derived from the official CUI/JZL stylesheets. */
+  --cui-primary: #00317a;
+  --cui-primary-strong: #062d4f;
+  --cui-secondary: #ffc451;
+  --cui-accent: #ffc451;
+  --cui-surface: #ffffff;
+  --cui-surface-muted: #f3f8fc;
+  --cui-border: #b3c1d7;
+  --cui-text: #0f172a;
+  --cui-text-muted: #475569;
+  --cui-success: #146c43;
+  --cui-warning: #8a4b00;
+  --cui-danger: #b02a37;
+  --cui-focus: #0d6efd;
+  --cui-shadow: 0 12px 32px rgba(6, 45, 79, .12);
+}
+
+html { color-scheme: light; }
+body { margin: 0; background: var(--cui-surface-muted); color: var(--cui-text); font-family: "Source Sans 3", "Segoe UI", Arial, sans-serif; }
+.cui-portal { background: linear-gradient(180deg, #eef6ff 0, var(--cui-surface-muted) 18rem); color: var(--cui-text); }
+.cui-header { display: grid; grid-template-columns: minmax(18rem, 1fr) auto auto; align-items: center; gap: 1.25rem; background: var(--cui-surface); border-bottom: 4px solid var(--cui-secondary); box-shadow: 0 2px 12px rgba(6,45,79,.08); }
+.cui-logo { width: auto; height: 54px; max-width: 15rem; object-fit: contain; }
+.cui-brand-copy { display: flex; flex-direction: column; line-height: 1.08; border-left: 1px solid var(--cui-border); padding-left: 1rem; }
+.cui-institution { color: var(--cui-primary-strong); font-weight: 800; font-size: .78rem; letter-spacing: .02em; }
+.cui-library { color: var(--cui-primary); font-weight: 700; font-size: .95rem; }
+.cui-product { color: var(--cui-text-muted); font-size: .75rem; margin-top: .18rem; }
+.cui-nav { display: flex; align-items: center; gap: .35rem; }
+.cui-nav a, .cui-nav button { color: var(--cui-primary-strong); background: transparent; border: 0; border-radius: .35rem; padding: .65rem .75rem; font-weight: 700; font-size: .85rem; cursor: pointer; }
+.cui-nav a:hover, .cui-nav button:hover, .cui-nav [aria-current="page"] { background: #eef6ff; color: var(--cui-primary); }
+.cui-login-card { background: var(--cui-surface); border: 1px solid var(--cui-border); border-top: 5px solid var(--cui-primary); border-radius: .6rem; box-shadow: var(--cui-shadow); }
+.cui-eyebrow { color: var(--cui-primary); text-transform: uppercase; letter-spacing: .16em; font-weight: 800; font-size: .72rem; }
+.cui-label { display: block; color: var(--cui-primary-strong); font-size: .86rem; font-weight: 700; margin-bottom: .35rem; }
+.cui-input { width: 100%; border: 1px solid var(--cui-border); border-radius: .35rem; background: white; padding: .7rem .8rem; font-size: 1rem; }
+.cui-primary-button { border: 1px solid var(--cui-primary); border-radius: .35rem; background: var(--cui-primary); color: white; padding: .8rem 1rem; font-weight: 800; cursor: pointer; }
+.cui-primary-button:hover { background: var(--cui-primary-strong); }
+.cui-primary-button:disabled { opacity: .6; cursor: wait; }
+.cui-secondary-button { border: 1px solid var(--cui-primary); border-radius: .35rem; background: white; color: var(--cui-primary); padding: .7rem 1rem; font-weight: 800; cursor: pointer; }
+.cui-gold-button, .cui-ghost-button { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; border-radius: .35rem; padding: .75rem 1rem; font-weight: 800; cursor: pointer; }
+.cui-gold-button { border: 1px solid var(--cui-accent); background: var(--cui-accent); color: var(--cui-primary-strong); }
+.cui-ghost-button { border: 1px solid rgba(255,255,255,.5); background: transparent; color: white; }
+.cui-dashboard-hero { display: flex; align-items: center; justify-content: space-between; gap: 2rem; border-top: 5px solid var(--cui-accent); border-radius: .65rem; background: linear-gradient(120deg, var(--cui-primary-strong), var(--cui-primary)); color: white; padding: clamp(1.5rem, 5vw, 3rem); box-shadow: var(--cui-shadow); }
+.cui-dashboard-hero h1 { margin-top: .4rem; font-family: Georgia, "Times New Roman", serif; font-size: clamp(2rem, 5vw, 3.25rem); font-weight: 900; line-height: 1.05; }
+.cui-dashboard-hero p:not(.cui-eyebrow) { margin-top: .75rem; max-width: 42rem; color: rgba(255,255,255,.78); }
+.cui-state-card, .cui-empty-card { display: flex; align-items: center; justify-content: center; gap: 1rem; border: 1px solid var(--cui-border); border-radius: .55rem; background: white; padding: 2rem; text-align: center; }
+.cui-state-card h2, .cui-empty-card h3 { font-family: Georgia, "Times New Roman", serif; font-size: 1.35rem; font-weight: 900; }
+.cui-state-card p, .cui-empty-card p { margin-top: .25rem; color: var(--cui-text-muted); }
+.cui-stat-card { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: .2rem .75rem; border: 1px solid var(--cui-border); border-radius: .5rem; background: white; padding: 1.25rem; box-shadow: 0 4px 14px rgba(6,45,79,.06); }
+.cui-stat-card svg { grid-row: 1 / 3; width: 2rem; height: 2rem; color: var(--cui-primary); }
+.cui-stat-card span { color: var(--cui-text-muted); font-size: .75rem; font-weight: 800; text-transform: uppercase; letter-spacing: .08em; }
+.cui-stat-card strong { color: var(--cui-primary-strong); font-size: 1.8rem; line-height: 1.1; }
+.cui-dashboard-loan { display: flex; gap: 1rem; border: 1px solid var(--cui-border); border-left: 4px solid var(--cui-accent); border-radius: .45rem; background: white; padding: 1.2rem; }
+.cui-dashboard-loan h3 { margin-top: .45rem; font-family: Georgia, "Times New Roman", serif; font-size: 1.25rem; font-weight: 900; line-height: 1.15; }
+.cui-dashboard-loan p { margin-top: .2rem; color: var(--cui-text-muted); font-size: .86rem; }
+.cui-cover-placeholder, .cui-catalog-cover, .cui-detail-cover { display: flex; flex: none; align-items: center; justify-content: center; overflow: hidden; border: 1px solid var(--cui-border); background: linear-gradient(145deg, #eef6ff, white); color: rgba(0,49,122,.32); }
+.cui-cover-placeholder { width: 4.5rem; height: 6.25rem; }
+.cui-catalog-cover { width: 3.25rem; height: 4.5rem; }
+.cui-detail-cover { width: 9rem; height: 12.5rem; border-top: 4px solid var(--cui-accent); }
+.cui-cover-placeholder img, .cui-detail-cover img { width: 100%; height: 100%; object-fit: cover; }
+.cui-cover-placeholder svg, .cui-catalog-cover svg { width: 2rem; height: 2rem; }
+.cui-detail-cover svg { width: 4rem; height: 4rem; }
+.cui-status-badge { display: inline-flex; width: fit-content; border-radius: 999px; padding: .22rem .55rem; font-size: .65rem; font-weight: 900; text-transform: uppercase; letter-spacing: .06em; }
+.cui-status-available { background: #e5f7ee; color: #0e6840; }
+.cui-status-unavailable { background: #fbe9eb; color: var(--cui-danger); }
+.cui-reader-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; background: #18181b; padding: .75rem; color: white; font-size: .75rem; }
+.cui-reader-controls button { border: 1px solid rgba(255,255,255,.2); border-radius: .25rem; background: rgba(255,255,255,.08); padding: .48rem .7rem; font-weight: 700; }
+.cui-reader-controls button:hover { background: rgba(255,255,255,.16); }
+.cui-reader-controls button:disabled { opacity: .35; cursor: not-allowed; }
+.cui-footer { display: flex; justify-content: space-between; gap: 2rem; padding: 1.5rem clamp(1rem, 4vw, 3rem); background: var(--cui-primary-strong); color: white; font-size: .85rem; }
+.cui-footer div { display: flex; flex-direction: column; gap: .25rem; }
+.cui-footer a { color: #cae9fd; text-decoration: underline; }
+a { color: var(--cui-primary); }
+:where(a, button, input, select, textarea):focus-visible { outline: 3px solid var(--cui-focus); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; } }
+@media (max-width: 900px) {
+  .cui-header { grid-template-columns: 1fr auto; }
+  .cui-nav { grid-column: 1 / -1; order: 3; overflow-x: auto; border-top: 1px solid var(--cui-border); padding-top: .35rem; }
+}
+@media (max-width: 560px) {
+  .cui-header { display: flex; flex-wrap: wrap; gap: .75rem; }
+  .cui-logo { height: 42px; max-width: 10.5rem; }
+  .cui-brand-copy { padding-left: .65rem; }
+  .cui-institution { font-size: .65rem; }
+  .cui-library { font-size: .8rem; }
+  .cui-nav { width: 100%; order: 4; }
+  .cui-header > :last-child { margin-left: auto; }
+  .cui-footer { flex-direction: column; gap: 1rem; }
+  .cui-state-card, .cui-empty-card { flex-direction: column; }
+  .cui-dashboard-loan { flex-direction: column; }
+  .cui-reader-controls button { flex: 1 1 auto; }
+}

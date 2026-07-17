@@ -23,3 +23,31 @@ export interface SafePatronUser {
   department: string;
   email: string;
 }
+
+export interface KohaEbookMetadata {
+  biblioId: number;
+  title: string;
+  uploadId: number;
+  originalFilename: string;
+  mimeType: "application/pdf";
+  fileSizeBytes: number;
+  sha256: string | null;
+  category: string;
+  public: false;
+  permanent: true;
+  active: true;
+}
+
+export interface KohaBiblioSearchRecord {
+  biblio_id: number;
+  title: string;
+  author: string | null;
+  isbn: string | null;
+  publication_year: string | number | null;
+  publisher: string | null;
+}
+
+export interface KohaBiblioSearchPage {
+  records: KohaBiblioSearchRecord[];
+  total: number;
+}

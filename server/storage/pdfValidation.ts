@@ -1,0 +1,7 @@
+import fs from "fs/promises";
+import path from "path";
+import crypto from "crypto";
+import { createReadStream } from "fs";
+import { StorageError } from "./storageErrors.js";
+export async function validatePdf(file:{path:string;originalname:string;mimetype:string;size:number},max:number){if(!file.originalname)throw new StorageError("PDF_FILE_REQUIRED",400,"A PDF file is required.");if(file.size<=0)throw new StorageError("INVALID_PDF_SIGNATURE",400,"The PDF is empty.");if(file.size>max)throw new StorageError("PDF_TOO_LARGE",413,"The PDF exceeds the configured size limit.");if(path.extname(file.originalname).toLowerCase()!==".pdf")throw new StorageError("INVALID_PDF_EXTENSION",400,"Only .pdf files are accepted.");if(file.mimetype!=="application/pdf")throw new StorageError("INVALID_PDF_MIME",400,"The uploaded file must be application/pdf.");const handle=await fs.open(file.path,"r");try{const b=Buffer.alloc(5);await handle.read(b,0,5,0);if(b.toString("ascii")!=="%PDF-")throw new StorageError("INVALID_PDF_SIGNATURE",400,"The uploaded file is not a valid PDF.");}finally{await handle.close();}const hash=crypto.createHash("sha256");await new Promise<void>((resolve,reject)=>{const s=createReadStream(file.path);s.on("data",c=>hash.update(c));s.on("end",resolve);s.on("error",reject);});return{checksumSha256:hash.digest("hex"),fileSizeBytes:file.size};}
+export async function scanUploadedFile(_path:string){return{scanned:false as const};} // Future antivirus hook; no scanning is currently performed.

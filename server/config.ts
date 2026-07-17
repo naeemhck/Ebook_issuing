@@ -18,7 +18,7 @@ const schema = z.object({
   SESSION_SECRET: z.string().min(16),
   SESSION_COOKIE_NAME: z.string().min(1).default("ebook_portal_session"),
   KOHA_PATRON_VERIFY_PATH: z.string().startsWith("/").refine(value => !value.includes("/api/v1"), "must be relative to KOHA_API_URL and must not contain /api/v1").default("/auth/password/validation"),
-  KOHA_PATRON_AUTH_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
+  KOHA_PATRON_AUTH_TIMEOUT_MS: z.coerce.number().int().positive().default(30000),
   KOHA_ADMIN_VERIFY_PATH: z.string().startsWith("/").default("/patrons?_per_page=1"),
   TRUST_PROXY: booleanValue.default("false")
   ,DATABASE_URL: z.string().url()
@@ -29,6 +29,19 @@ const schema = z.object({
   ,ISSUE_EXPIRY_JOB_ENABLED: booleanValue.default("true")
   ,ISSUE_EXPIRY_JOB_INTERVAL_MS: z.coerce.number().int().min(1000).default(60000)
   ,LEGACY_DATA_FILE: z.string().default("./data-store.json")
+  ,PDF_STORAGE_ROOT: z.string().default("./storage/ebooks")
+  ,PDF_TEMP_ROOT: z.string().default("./storage/temp")
+  ,PDF_MAX_SIZE_BYTES: z.coerce.number().int().positive().default(104857600)
+  ,PDF_READER_IDLE_TIMEOUT_MS: z.coerce.number().int().positive().max(3600000).default(300000)
+  ,PDF_RANGE_MAX_BYTES: z.coerce.number().int().positive().default(8388608)
+  ,PDF_WATERMARK_ENABLED: booleanValue.default("false")
+  ,PDF_STORAGE_MODE: z.enum(["local", "koha"]).default("local")
+  ,KOHA_OAUTH_TOKEN_PATH: z.string().startsWith("/").default("/oauth/token")
+  ,KOHA_EBOOK_METADATA_PATH: z.string().startsWith("/").default("/contrib/ebookcontent/ebooks/{biblioId}/metadata")
+  ,KOHA_EBOOK_CONTENT_PATH: z.string().startsWith("/").default("/contrib/ebookcontent/ebooks/{biblioId}/content")
+  ,KOHA_FILE_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(30000)
+  ,KOHA_ALLOWED_UPLOAD_CATEGORY: z.string().min(1).default("EBOOK_PDF")
+  ,KOHA_OAUTH_REFRESH_SKEW_SECONDS: z.coerce.number().int().min(0).default(60)
 });
 
 export type AppConfig = {
@@ -46,6 +59,9 @@ export type AppConfig = {
   trustProxy: boolean;
   databaseUrl: string; testDatabaseUrl?: string; databasePoolMax: number; databaseSsl: boolean;
   sessionTableName: string; issueExpiryJobEnabled: boolean; issueExpiryJobIntervalMs: number; legacyDataFile: string;
+  pdfStorageRoot?: string; pdfTempRoot?: string; pdfMaxSizeBytes?: number; pdfReaderIdleTimeoutMs?: number; pdfRangeMaxBytes?: number; pdfWatermarkEnabled?: boolean;
+  pdfStorageMode: "local" | "koha"; kohaOauthTokenPath: string; kohaEbookMetadataPath: string; kohaEbookContentPath: string;
+  kohaFileRequestTimeoutMs: number; kohaAllowedUploadCategory: string; kohaOauthRefreshSkewSeconds: number;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -68,6 +84,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     databaseUrl: value.DATABASE_URL, testDatabaseUrl: value.TEST_DATABASE_URL,
     databasePoolMax: value.DATABASE_POOL_MAX, databaseSsl: value.DATABASE_SSL,
     sessionTableName: value.SESSION_TABLE_NAME, issueExpiryJobEnabled: value.ISSUE_EXPIRY_JOB_ENABLED,
-    issueExpiryJobIntervalMs: value.ISSUE_EXPIRY_JOB_INTERVAL_MS, legacyDataFile: value.LEGACY_DATA_FILE
+    issueExpiryJobIntervalMs: value.ISSUE_EXPIRY_JOB_INTERVAL_MS, legacyDataFile: value.LEGACY_DATA_FILE,
+    pdfStorageRoot: value.PDF_STORAGE_ROOT, pdfTempRoot: value.PDF_TEMP_ROOT, pdfMaxSizeBytes: value.PDF_MAX_SIZE_BYTES,
+    pdfReaderIdleTimeoutMs: value.PDF_READER_IDLE_TIMEOUT_MS, pdfRangeMaxBytes: value.PDF_RANGE_MAX_BYTES, pdfWatermarkEnabled: value.PDF_WATERMARK_ENABLED,
+    pdfStorageMode: value.PDF_STORAGE_MODE, kohaOauthTokenPath: value.KOHA_OAUTH_TOKEN_PATH,
+    kohaEbookMetadataPath: value.KOHA_EBOOK_METADATA_PATH, kohaEbookContentPath: value.KOHA_EBOOK_CONTENT_PATH,
+    kohaFileRequestTimeoutMs: value.KOHA_FILE_REQUEST_TIMEOUT_MS, kohaAllowedUploadCategory: value.KOHA_ALLOWED_UPLOAD_CATEGORY,
+    kohaOauthRefreshSkewSeconds: value.KOHA_OAUTH_REFRESH_SKEW_SECONDS
   };
 }

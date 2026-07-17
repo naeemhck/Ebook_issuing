@@ -14,6 +14,11 @@ enum EbookStatus {
   ARCHIVED
 }
 
+enum EbookSource {
+  LOCAL
+  KOHA
+}
+
 enum IssueStatus {
   ACTIVE
   EXPIRED
@@ -44,6 +49,8 @@ enum AuditAction {
   EBOOK_ACTIVATED
   EBOOK_SUSPENDED
   ISSUE_REVOKED
+  ISSUE_VIEWED
+  ISSUE_RESTORED
   POLICY_CREATED
   POLICY_UPDATED
   POLICY_DELETED
@@ -52,6 +59,7 @@ enum AuditAction {
 model Ebook {
   id                 String        @id @default(uuid()) @map("id")
   kohaBiblioId       Int           @unique @map("koha_biblio_id")
+  source             EbookSource   @default(LOCAL)
   titleCache         String?       @map("title_cache")
   authorCache        String?       @map("author_cache")
   yearCache          Int?          @map("year_cache")
@@ -62,6 +70,10 @@ model Ebook {
   mimeType           String        @default("application/pdf") @map("mime_type")
   fileSizeBytes      BigInt?       @map("file_size_bytes")
   checksumSha256     String?       @map("checksum_sha256")
+  fileUploadedAt     DateTime?     @map("file_uploaded_at")
+  fileVersion        Int           @default(0) @map("file_version")
+  kohaUploadIdCache  Int?          @map("koha_upload_id_cache")
+  kohaVerifiedAt     DateTime?     @map("koha_verified_at")
   loanDays           Int           @default(14) @map("loan_days")
   maxConcurrentLoans Int           @default(1) @map("max_concurrent_loans")
   maxRenewals        Int           @default(0) @map("max_renewals")
@@ -76,6 +88,7 @@ model Ebook {
   accessEvents       AccessEvent[]
 
   @@index([status])
+  @@index([source])
   @@map("ebooks")
 }
 
