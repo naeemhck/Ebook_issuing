@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Node 20 / PostgreSQL 16
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://portal_ci:portal_ci_password@127.0.0.1:5432/portal_ci_dev
+      TEST_DATABASE_URL: postgresql://portal_ci:portal_ci_password@127.0.0.1:5432/portal_ci_test
+      DATABASE_SSL: "false"
+      DATABASE_POOL_MAX: "5"
+      SESSION_SECRET: ci-only-session-secret-never-production
+      SESSION_COOKIE_NAME: ebook_portal_ci_session
+      SESSION_TABLE_NAME: portal_sessions
+      ISSUE_EXPIRY_JOB_ENABLED: "false"
+      KOHA_USE_SIMULATED: "true"
+      KOHA_API_URL: http://koha.invalid/api/v1
+      KOHA_CLIENT_ID: ""
+      KOHA_CLIENT_SECRET: ""
+      PDF_STORAGE_MODE: local
+      PDF_STORAGE_ROOT: ./storage/ci/ebooks
+      PDF_TEMP_ROOT: ./storage/ci/temp
+      DISABLE_HMR: "true"
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: portal_ci
+          POSTGRES_PASSWORD: portal_ci_password
+          POSTGRES_DB: portal_ci_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U portal_ci -d portal_ci_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Wait for PostgreSQL
+        shell: bash
+        run: |
+          for attempt in {1..30}; do
+            if pg_isready -h 127.0.0.1 -p 5432 -U portal_ci -d portal_ci_test; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "PostgreSQL did not become ready in time." >&2
+          exit 1
+
+      - name: Apply test database migrations
+        run: npm run prisma:migrate:deploy
+        env:
+          DATABASE_URL: postgresql://portal_ci:portal_ci_password@127.0.0.1:5432/portal_ci_test
+
+      - name: Type-check and lint
+        run: npm run lint
+
+      - name: Run unit and integration tests
+        run: npm test
+        env:
+          DATABASE_URL: postgresql://portal_ci:portal_ci_password@127.0.0.1:5432/portal_ci_test
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run E2E suite (first pass)
+        run: npm run test:e2e
+
+      - name: Run E2E suite (second pass)
+        run: npm run test:e2e
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Check diff whitespace
+        run: git diff --check
+
+      - name: Upload Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7

@@ -105,4 +105,20 @@ Install the browser once with `npx playwright install chromium`, then run
 own server on port 3100. It clears portal records only in the validated test
 database.
 
+## Continuous integration
+
+GitHub Actions validates every push, pull request, and manual run with Node.js
+20 and PostgreSQL 16. CI uses `npm ci`, migrates only the ephemeral
+`portal_ci_test` database, runs lint/type-checking, the unit and integration
+suite, two clean Chromium E2E passes, the production build, and
+`git diff --check`. The placeholder development URL is deliberately different
+from `TEST_DATABASE_URL` so the E2E database guard remains active; no external
+Koha or database credentials are used.
+
+Run the same checks locally with `npm ci`, `npm run lint`, `npm test`, two
+`npm run test:e2e` passes, `npm run build`, and `git diff --check`. Playwright
+traces, screenshots, videos, and the HTML report are uploaded by CI only after
+a failure and retained for seven days. Local failure output appears under
+`test-results/` and `playwright-report/`.
+
 Hiding download and print controls is not full DRM and cannot prevent screenshots or all copying. PDF.js, local protected storage, and access checks are implemented; object storage, production deployment, malware scanning, EPUB support, and multi-instance scheduling remain later phases. This project is not production-ready.
