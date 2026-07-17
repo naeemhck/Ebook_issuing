@@ -1,0 +1,197 @@
+import { AccessEventType, AccessResult, EbookStatus, IssueStatus } from "@prisma/client";
+import { prisma } from "../db/prisma.js";
+
+export type LoanStatus = "active" | "expired" | "returned" | "invalid";
+export type LoanAccessReason = "ACTIVE" | "RETURNED" | "EXPIRED" | "WRONG_PATRON" | "INVALID_MAPPING" | "MISSING_LOAN";
+
+export type LoanRecord = {
+  id: string;
+  ebookId: string;
+  kohaPatronId: number;
+  issuedAt: Date;
+  expiresAt: Date;
+  returnedAt: Date | null;
+  revokedAt: Date | null;
+  status: IssueStatus;
+  readingProgress?: {
+    locationType?: string;
+    locationValue?: string;
+    totalSeconds?: number;
+    lastOpenedAt?: Date | null;
+  } | null;
+  ebook: {
+    id: string;
+    kohaBiblioId: number;
+    source: "LOCAL" | "KOHA";
+    titleCache: string | null;
+    authorCache: string | null;
+    status: EbookStatus;
+    storageKey: string;
+    fileVersion: number;
+    downloadAllowed: boolean;
+  };
+};
+
+export type BrowserLoan = {
+  loan_id: string;
+  ebook_id: string;
+  biblio_id: string;
+  title: string;
+  author: string;
+  cover_url: string | null;
+  issued_at: string;
+  due_at: string;
+  returned_at: string | null;
+  status: LoanStatus;
+  can_read: boolean;
+  remaining_seconds: number;
+  reader_issue_id: string;
+  reading_progress: {
+    locationType: string;
+    locationValue: string;
+    totalSeconds: number;
+  } | null;
+};
+
+export type MappingValidator = (loan: LoanRecord) => Promise<boolean>;
+
+export interface LoanRepository {
+  findIssue(id: string): Promise<LoanRecord | null>;
+  listPatronIssues(patronId: number): Promise<LoanRecord[]>;
+  expireIssue(id: string, now: Date): Promise<LoanRecord | null>;
+  returnActiveIssue(id: string, now: Date): Promise<LoanRecord | null>;
+}
+
+const includeEbook = { ebook: true, readingProgress: true } as const;
+
+export const loanRepository: LoanRepository = {
+  findIssue: id => prisma.ebookIssue.findUnique({ where: { id }, include: includeEbook }) as Promise<LoanRecord | null>,
+  listPatronIssues: patronId => prisma.ebookIssue.findMany({ where: { kohaPatronId: patronId }, include: includeEbook, orderBy: { issuedAt: "desc" } }) as Promise<LoanRecord[]>,
+  expireIssue: (id, now) => prisma.$transaction(async tx => {
+    const transitioned = await tx.ebookIssue.updateMany({ where: { id, status: IssueStatus.ACTIVE, expiresAt: { lte: now } }, data: { status: IssueStatus.EXPIRED } });
+    await tx.readerSession.updateMany({ where: { issueId: id, revokedAt: null }, data: { revokedAt: now } });
+    if (transitioned.count) {
+      const issue = await tx.ebookIssue.findUnique({ where: { id }, select: { ebookId: true, kohaPatronId: true } });
+      if (issue) await tx.accessEvent.create({ data: { issueId: id, ebookId: issue.ebookId, kohaPatronId: issue.kohaPatronId, eventType: AccessEventType.ISSUE_EXPIRED, result: AccessResult.ALLOWED } });
+    }
+    return tx.ebookIssue.findUnique({ where: { id }, include: includeEbook }) as Promise<LoanRecord | null>;
+  }),
+  returnActiveIssue: (id, now) => prisma.$transaction(async tx => {
+    const transitioned = await tx.ebookIssue.updateMany({ where: { id, status: IssueStatus.ACTIVE, expiresAt: { gt: now } }, data: { status: IssueStatus.RETURNED, returnedAt: now } });
+    await tx.readerSession.updateMany({ where: { issueId: id, revokedAt: null }, data: { revokedAt: now } });
+    if (transitioned.count) {
+      const issue = await tx.ebookIssue.findUnique({ where: { id }, select: { ebookId: true, kohaPatronId: true } });
+      if (issue) await tx.accessEvent.create({ data: { issueId: id, ebookId: issue.ebookId, kohaPatronId: issue.kohaPatronId, eventType: AccessEventType.ISSUE_RETURNED, result: AccessResult.ALLOWED } });
+    }
+    return tx.ebookIssue.findUnique({ where: { id }, include: includeEbook }) as Promise<LoanRecord | null>;
+  })
+};
+
+export class LoanAccessError extends Error {
+  constructor(public code: string, public status: number, message: string, public reason: LoanAccessReason) {
+    super(message);
+    this.name = "LoanAccessError";
+  }
+}
+
+function patronNumber(value: string | number) {
+  const patronId = Number(value);
+  if (!Number.isSafeInteger(patronId) || patronId <= 0) throw new LoanAccessError("INVALID_PATRON", 400, "The patron identity is invalid.", "WRONG_PATRON");
+  return patronId;
+}
+
+export function effectiveLoanStatus(loan: LoanRecord, now: Date, mappingValid = true): LoanStatus {
+  if (loan.status === IssueStatus.RETURNED || loan.returnedAt) return "returned";
+  if (loan.status === IssueStatus.EXPIRED || loan.expiresAt.getTime() <= now.getTime()) return "expired";
+  if (loan.status === IssueStatus.REVOKED || loan.revokedAt || loan.ebook.status !== EbookStatus.ACTIVE || !mappingValid) return "invalid";
+  return "active";
+}
+
+async function reconcileExpiry(loan: LoanRecord, now: Date, repository: LoanRepository) {
+  if (loan.expiresAt.getTime() > now.getTime() || loan.status === IssueStatus.RETURNED) return loan;
+  if (loan.status !== IssueStatus.EXPIRED) console.info("LOAN_EXPIRED_RECONCILED", { loanId: loan.id });
+  return await repository.expireIssue(loan.id, now) ?? { ...loan, status: IssueStatus.EXPIRED };
+}
+
+function normalizedLoan(loan: LoanRecord, status: LoanStatus, now: Date): BrowserLoan {
+  return {
+    loan_id: loan.id,
+    ebook_id: loan.ebookId,
+    biblio_id: String(loan.ebook.kohaBiblioId),
+    title: loan.ebook.titleCache ?? "Unknown eBook",
+    author: loan.ebook.authorCache ?? "Unknown Author",
+    cover_url: null,
+    issued_at: loan.issuedAt.toISOString(),
+    due_at: loan.expiresAt.toISOString(),
+    returned_at: loan.returnedAt?.toISOString() ?? null,
+    status,
+    can_read: status === "active",
+    remaining_seconds: status === "active" ? Math.max(0, Math.ceil((loan.expiresAt.getTime() - now.getTime()) / 1000)) : 0,
+    reader_issue_id: loan.id,
+    reading_progress: loan.readingProgress && typeof loan.readingProgress.locationType === "string" && typeof loan.readingProgress.locationValue === "string" ? {
+      locationType: loan.readingProgress.locationType,
+      locationValue: loan.readingProgress.locationValue,
+      totalSeconds: loan.readingProgress.totalSeconds ?? 0
+    } : null
+  };
+}
+
+export async function listPatronLoans(input: { patronId: string | number; now?: Date; validateMapping: MappingValidator; repository?: LoanRepository }) {
+  const repository = input.repository ?? loanRepository;
+  const patronId = patronNumber(input.patronId);
+  const now = input.now ?? new Date();
+  const rows = await repository.listPatronIssues(patronId);
+  return Promise.all(rows.map(async row => {
+    const loan = await reconcileExpiry(row, now, repository);
+    let mappingValid = true;
+    if (effectiveLoanStatus(loan, now) === "active") {
+      mappingValid = await input.validateMapping(loan);
+      if (!mappingValid) console.warn("LOAN_MAPPING_INVALID", { loanId: loan.id });
+    }
+    return normalizedLoan(loan, effectiveLoanStatus(loan, now, mappingValid), now);
+  }));
+}
+
+export async function authorizeLoanAccess(input: { loanId: string; patronId: string | number; ebookId?: string; now?: Date; validateMapping?: MappingValidator; repository?: LoanRepository }) {
+  const repository = input.repository ?? loanRepository;
+  const patronId = patronNumber(input.patronId);
+  const now = input.now ?? new Date();
+  const found = await repository.findIssue(input.loanId);
+  if (!found) throw new LoanAccessError("ISSUE_NOT_FOUND", 404, "Loan not found.", "MISSING_LOAN");
+  if (found.kohaPatronId !== patronId) {
+    console.warn("LOAN_ACCESS_DENIED", { reason: "WRONG_PATRON", loanId: found.id });
+    throw new LoanAccessError("ISSUE_NOT_OWNED", 403, "You do not have access to this loan.", "WRONG_PATRON");
+  }
+  const loan = await reconcileExpiry(found, now, repository);
+  if (input.ebookId && input.ebookId !== loan.ebookId) throw new LoanAccessError("ISSUE_EBOOK_MISMATCH", 403, "You do not have access to this eBook.", "INVALID_MAPPING");
+  const preliminary = effectiveLoanStatus(loan, now);
+  if (preliminary === "returned") {
+    console.warn("LOAN_ACCESS_DENIED", { reason: "RETURNED", loanId: loan.id });
+    throw new LoanAccessError("ISSUE_RETURNED", 403, "This loan has been returned.", "RETURNED");
+  }
+  if (preliminary === "expired") {
+    console.warn("LOAN_ACCESS_DENIED", { reason: "EXPIRED", loanId: loan.id });
+    throw new LoanAccessError("ISSUE_EXPIRED", 403, "This loan has expired.", "EXPIRED");
+  }
+  if (preliminary === "invalid" || (input.validateMapping && !await input.validateMapping(loan))) {
+    console.warn("LOAN_ACCESS_DENIED", { reason: "INVALID_MAPPING", loanId: loan.id });
+    throw new LoanAccessError("ISSUE_INVALID", 409, "This loan is not currently readable.", "INVALID_MAPPING");
+  }
+  return { allowed: true as const, reason: "ACTIVE" as const, loan };
+}
+
+export async function returnLoan(input: { loanId: string; patronId?: string | number; allowLibrarian?: boolean; now?: Date; repository?: LoanRepository }) {
+  const repository = input.repository ?? loanRepository;
+  const now = input.now ?? new Date();
+  const found = await repository.findIssue(input.loanId);
+  if (!found) throw new LoanAccessError("ISSUE_NOT_FOUND", 404, "Loan not found.", "MISSING_LOAN");
+  if (!input.allowLibrarian && found.kohaPatronId !== patronNumber(input.patronId!)) throw new LoanAccessError("ISSUE_NOT_OWNED", 403, "You do not have access to this loan.", "WRONG_PATRON");
+  console.info("LOAN_RETURN_ATTEMPT", { loanId: found.id });
+  const reconciled = await reconcileExpiry(found, now, repository);
+  const status = effectiveLoanStatus(reconciled, now);
+  if (status !== "active") return { loan: reconciled, normalized: normalizedLoan(reconciled, status, now) };
+  const returned = await repository.returnActiveIssue(found.id, now);
+  if (!returned) throw new LoanAccessError("ISSUE_NOT_FOUND", 404, "Loan not found.", "MISSING_LOAN");
+  console.info("LOAN_RETURN_SUCCEEDED", { loanId: found.id });
+  return { loan: returned, normalized: normalizedLoan(returned, effectiveLoanStatus(returned, now), now) };
+}

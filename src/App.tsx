@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { 
   Book, 
   BookOpen, 
@@ -18,6 +18,7 @@ import {
   CheckCircle, 
   XCircle, 
   Lock, 
+  ShieldCheck,
   User, 
   HelpCircle, 
   ArrowRight,
@@ -27,7 +28,19 @@ import {
   ChevronLeft,
   ChevronRight
 } from "lucide-react";
-import { Ebook, EbookIssue, ReadingHistory, DownloadLog, KohaPatron, KohaConfig } from "./types";
+import { Ebook, EbookIssue, ReadingHistory, DownloadLog, KohaPatron, KohaConfig, CatalogSearchResult, MyEbookLoan } from "./types";
+import { PdfReader } from "./components/PdfReader";
+import { MyEbooks } from "./components/MyEbooks";
+import { StudentDashboard } from "./components/StudentDashboard";
+import { AdminEbookDashboard } from "./components/AdminEbookDashboard";
+import { ApiError, catalogSearchMessage, diagnosticReason, isAbortError, loanListMessage, loginMessage, patronSessionIsInvalid, patronSessionIsValid, portalApi, readerSessionMessage, readOpacDestination, safeInternalDestination, safeMessage } from "./api/portalApi";
+import comsatsLogo from "./assets/comsats-logo.png";
+
+function studentTabFromLocation(pathname = window.location.pathname) {
+  if (pathname === "/dashboard" || pathname === "/") return "dashboard";
+  if (pathname === "/my-ebooks") return "loans";
+  return "catalog";
+}
 
 async function safeResponseJson(response: Response) {
   const contentType = response.headers.get("content-type") ?? "";
@@ -36,8 +49,11 @@ async function safeResponseJson(response: Response) {
 
 export default function App() {
   // Portal Mode: "landing" | "admin" | "student"
-  const [portalMode, setPortalMode] = useState<"landing" | "admin" | "student">("landing");
+  const [portalMode, setPortalMode] = useState<"landing" | "admin" | "student">("student");
   const [authChecked, setAuthChecked] = useState(false);
+  const [sessionError, setSessionError] = useState("");
+  const [contentServiceStatus, setContentServiceStatus] = useState<"unknown"|"checking"|"available"|"unavailable">("unknown");
+  const [contentServiceError, setContentServiceError] = useState("");
 
   // Admin Auth
   const [adminAuthenticated, setAdminAuthenticated] = useState(false);
@@ -48,7 +64,8 @@ export default function App() {
 
   // Navigation State
   // "dashboard" | "catalog" | "circulation" | "reports" | "config" | "reader"
-  const [activeTab, setActiveTab] = useState<string>("dashboard");
+  const [activeTab, setActiveTab] = useState<string>(()=>window.location.pathname==="/admin/ebooks"?"admin-ebooks":studentTabFromLocation());
+  const [routeRevision,setRouteRevision]=useState(0);
 
   // Authentication State
   const [currentPatron, setCurrentPatron] = useState<KohaPatron | null>(null);
@@ -63,11 +80,9 @@ export default function App() {
   const [readingHistory, setReadingHistory] = useState<ReadingHistory[]>([]);
   const [downloadLogs, setDownloadLogs] = useState<DownloadLog[]>([]);
   const [kohaConfig, setKohaConfig] = useState<KohaConfig>({
-    kohaApiUrl: "",
-    hasClientId: false,
-    hasClientSecret: false,
-    useSimulatedKoha: true
+    pdfStorageMode: "local"
   });
+  const [configLoaded,setConfigLoaded]=useState(false);
 
   // State for Catalog / New eBook Registration
   const [registerBiblioId, setRegisterBiblioId] = useState("");
@@ -76,20 +91,37 @@ export default function App() {
   const [newEbookPolicyDays, setNewEbookPolicyDays] = useState(7);
   const [newEbookAllowedDepts, setNewEbookAllowedDepts] = useState<string[]>(["All"]);
   const [newEbookDownloadAllowed, setNewEbookDownloadAllowed] = useState(false);
-  const [uploadedBase64, setUploadedBase64] = useState<string>("");
+  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [uploadedFileName, setUploadedFileName] = useState<string>("");
   const [registerStatusMsg, setRegisterStatusMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   // Koha Configuration form state
-  const [configApiUrl, setConfigApiUrl] = useState("");
   const [configSimulated, setConfigSimulated] = useState(true);
   const [configSuccessMsg, setConfigSuccessMsg] = useState(false);
 
   // OPAC Simulator State
   const [opacSearchQuery, setOpacSearchQuery] = useState("");
+  const [catalogMode,setCatalogMode]=useState<"unknown"|"local"|"koha">("unknown");
+  const [catalogSearchResults,setCatalogSearchResults]=useState<CatalogSearchResult[]>([]);
+  const [catalogSearchState,setCatalogSearchState]=useState<"initial"|"searching"|"results"|"empty"|"error">("initial");
+  const [catalogSearchError,setCatalogSearchError]=useState("");
+  const catalogSearchTimer=useRef<ReturnType<typeof setTimeout>>();
+  const catalogSearchController=useRef<AbortController>();
+  const catalogSearchSequence=useRef(0);
   const [selectedOpacBook, setSelectedOpacBook] = useState<Ebook | null>(null);
+  const [selectedCatalogResult, setSelectedCatalogResult] = useState<CatalogSearchResult | null>(null);
   const [patronActiveLoan, setPatronActiveLoan] = useState<EbookIssue | null>(null);
   const [loanStatusMsg, setLoanStatusMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [opacState, setOpacState] = useState<"idle"|"login-required"|"resolving"|"available"|"unavailable">("idle");
+  const [opacError, setOpacError] = useState("");
+  const [issueSubmitting, setIssueSubmitting] = useState(false);
+  const [returnSubmitting, setReturnSubmitting] = useState(false);
+  const [myLoans,setMyLoans]=useState<MyEbookLoan[]>([]);
+  const [myLoansLoading,setMyLoansLoading]=useState(false);
+  const [myLoansError,setMyLoansError]=useState("");
+  const [returningLoanId,setReturningLoanId]=useState<string|null>(null);
+  const [openingLoanId,setOpeningLoanId]=useState<string|null>(null);
+  const intendedDestination = useRef<string>(safeInternalDestination(readOpacDestination().destination));
 
   // Reader State
   const [activeReaderEbook, setActiveReaderEbook] = useState<Ebook | null>(null);
@@ -99,6 +131,7 @@ export default function App() {
   const [readerError, setReaderError] = useState("");
   const [readerCurrentPage, setReaderCurrentPage] = useState(1);
   const [readerTimeSpent, setReaderTimeSpent] = useState(0);
+  const [readerReturnTab,setReaderReturnTab]=useState<"catalog"|"loans">("catalog");
 
   // Auto save/log intervals in reader
   const timeSpentRef = useRef(0);
@@ -109,21 +142,24 @@ export default function App() {
 
   // Restore the server-side session before loading protected data.
   useEffect(() => {
-    (async () => {
-      try {
-        const res = await fetch("/api/auth/me", { credentials: "include" });
-        const data = await res.json();
-        if (data.authenticated && data.user?.role === "PATRON") { setCurrentPatron(data.user); setPortalMode("student"); }
-        if (data.authenticated && data.user?.role === "LIBRARIAN") { setAdminAuthenticated(true); setPortalMode("admin"); }
-      } finally { setAuthChecked(true); }
-    })();
+    const controller=new AbortController();
+    void portalApi.session(controller.signal).then(data=>{
+      setSessionError("");
+      if(data.authenticated&&data.user?.role==="PATRON"){setCurrentPatron(data.user);setPortalMode("student");}
+      else if(data.authenticated&&data.user?.role==="LIBRARIAN"){setAdminAuthenticated(true);setPortalMode("admin");}
+      else{setCurrentPatron(null);setAdminAuthenticated(false);if(readOpacDestination().destination){setPortalMode("student");setOpacState("login-required");}}
+    }).catch(error=>{if(!isAbortError(error))setSessionError(safeMessage(error,"The portal could not restore your session."));}).finally(()=>{if(!controller.signal.aborted)setAuthChecked(true);});
+    return()=>controller.abort();
   }, []);
 
   useEffect(() => {
     if (!authChecked || (!currentPatron && !adminAuthenticated)) return;
-    fetchEbooks();
-    if (adminAuthenticated) { fetchIssues(); fetchReports(); fetchConfig(); }
+    if(currentPatron)void loadCatalogMode();
+    if (adminAuthenticated) { fetchEbooks(); fetchIssues(); fetchReports(); fetchConfig(); }
   }, [authChecked, currentPatron, adminAuthenticated]);
+  useEffect(()=>{if(configLoaded&&kohaConfig.pdfStorageMode==="koha"&&activeTab==="catalog"&&portalMode==="admin")setActiveTab("dashboard");},[configLoaded,kohaConfig.pdfStorageMode,activeTab,portalMode]);
+  useEffect(()=>{const onPopState=()=>{const tab=window.location.pathname==="/admin/ebooks"?"admin-ebooks":studentTabFromLocation();setActiveTab(tab);setRouteRevision(value=>value+1);if(window.location.pathname!=="/ebooks/access"){setSelectedOpacBook(null);setSelectedCatalogResult(null);setPatronActiveLoan(null);}};window.addEventListener("popstate",onPopState);return()=>window.removeEventListener("popstate",onPopState);},[]);
+  useEffect(()=>{if(currentPatron&&(activeTab==="dashboard"||activeTab==="loans"))void fetchMyLoans();},[currentPatron,activeTab]);
 
   // Update time spent when reader is open
   useEffect(() => {
@@ -136,6 +172,7 @@ export default function App() {
         // Every 30 seconds, automatically push progress to server
         if (timeSpentRef.current % 30 === 0) {
           logReadingProgress(activeReaderIssue.issue_id, readerCurrentPage, 30);
+          timeSpentRef.current = 0;
         }
       }, 1000);
     } else {
@@ -158,36 +195,40 @@ export default function App() {
   };
 
   const fetchEbooks = async () => {
+    setContentServiceStatus("checking");
+    setContentServiceError("");
     try {
-      const res = await fetch("/api/ebooks", { credentials: "include" });
-      if (res.ok) {
-        const data = await res.json();
-        setEbooks(data);
-      }
+      setEbooks(await portalApi.ebooks());
+      setContentServiceStatus("available");
     } catch (err) {
-      console.error("Error fetching eBooks:", err);
+      if(err instanceof ApiError&&err.status===401){setCurrentPatron(null);setContentServiceStatus("unknown");return;}
+      setContentServiceStatus("unavailable");
+      setContentServiceError(safeMessage(err,"The eBook catalogue is temporarily unavailable."));
     }
   };
 
+  async function fetchMyLoans(){if(!currentPatron)return;setMyLoansLoading(true);setMyLoansError("");try{const response=await portalApi.myLoans();setMyLoans(response.loans);}catch(error){if(error instanceof ApiError&&error.status===401){const session=await portalApi.session().catch(()=>undefined);if(patronSessionIsValid(session)){setCurrentPatron(session.user);setMyLoansError("Your eBook loans could not be loaded. Please try again.");return;}if(!patronSessionIsInvalid(session)){setMyLoansError("Your eBook loans could not be loaded because the session could not be verified. Please try again.");return;}setCurrentPatron(null);setActiveTab("catalog");setLoginError("Your session has expired. Please sign in again.");return;}setMyLoansError(loanListMessage(error));}finally{setMyLoansLoading(false);}}
+  const navigateStudent=(tab:"dashboard"|"catalog"|"loans")=>{setActiveTab(tab);const target=tab==="dashboard"?"/dashboard":tab==="loans"?"/my-ebooks":"/catalogue";if(tab!=="catalog"){setSelectedOpacBook(null);setSelectedCatalogResult(null);}if(window.location.pathname!==target||window.location.search)window.history.pushState(null,"",target);};
+  const navigateAdmin=(tab:string)=>{setActiveTab(tab);const target=tab==="admin-ebooks"?"/admin/ebooks":"/";if(window.location.pathname!==target||window.location.search)window.history.pushState(null,"",target);};
+
+  const loadCatalogMode=async()=>{try{const capability=await portalApi.capabilities();setCatalogMode(capability.catalogMode);if(capability.catalogMode==="local")await fetchEbooks();else{setEbooks([]);setContentServiceStatus("available");}}catch(error){if(error instanceof ApiError&&error.status===401){setCurrentPatron(null);return;}setContentServiceStatus("unavailable");setContentServiceError("The eBook catalogue is temporarily unavailable. Please try again.");}};
+
+  const performCatalogSearch=async(rawQuery:string)=>{const query=rawQuery.trim();if(query.length<2){setCatalogSearchResults([]);setCatalogSearchState("initial");setCatalogSearchError("");return;}catalogSearchController.current?.abort();const controller=new AbortController();catalogSearchController.current=controller;const sequence=++catalogSearchSequence.current;setCatalogSearchState("searching");setCatalogSearchError("");try{const response=await portalApi.searchCatalog(query,1,12,controller.signal);if(sequence!==catalogSearchSequence.current)return;setCatalogSearchResults(response.results);setCatalogSearchState(response.results.length?"results":"empty");}catch(error){if(isAbortError(error)||sequence!==catalogSearchSequence.current)return;if(error instanceof ApiError&&error.status===401){setCurrentPatron(null);setLoginError("Your session has expired. Please sign in again.");setCatalogSearchState("initial");return;}setCatalogSearchResults([]);setCatalogSearchError(catalogSearchMessage(error));setCatalogSearchState("error");}};
+
+  useEffect(()=>{catalogSearchController.current?.abort();if(catalogSearchTimer.current)clearTimeout(catalogSearchTimer.current);if(!currentPatron||opacSearchQuery.trim().length<2){setCatalogSearchResults([]);setCatalogSearchState("initial");setCatalogSearchError("");return;}catalogSearchTimer.current=setTimeout(()=>void performCatalogSearch(opacSearchQuery),400);return()=>{if(catalogSearchTimer.current)clearTimeout(catalogSearchTimer.current);catalogSearchController.current?.abort();};},[opacSearchQuery,currentPatron]);
+
   // Handle MARC 856 entry point link (?biblio_id=X)
   useEffect(() => {
-    if (ebooks.length > 0) {
-      const params = new URLSearchParams(window.location.search);
-      const biblioId = params.get("biblio_id");
-      if (biblioId) {
-        const matchingBook = ebooks.find(e => e.koha_biblio_id === biblioId);
-        if (matchingBook) {
-          setPortalMode("student");
-          setSelectedOpacBook(matchingBook);
-          // If patron is already logged in, check active loan
-          if (currentPatron) {
-            checkActiveLoan(matchingBook.koha_biblio_id);
-          }
-          triggerNotification(`Opened via Koha OPAC 856 Link for "${matchingBook.title}"`, "success");
-        }
-      }
-    }
-  }, [ebooks, currentPatron]);
+    const entry=readOpacDestination();
+    if(!entry.destination)return;
+    setPortalMode("student");
+    intendedDestination.current=safeInternalDestination(entry.destination);
+    if(entry.error){setOpacState("unavailable");setOpacError(entry.error);return;}
+    if(!currentPatron){setOpacState("login-required");return;}
+    const controller=new AbortController();setOpacState("resolving");setOpacError("");
+    void portalApi.resolveBiblio(entry.biblioId!,controller.signal).then(async({ebook})=>{setEbooks(current=>[ebook,...current.filter(item=>item.ebook_id!==ebook.ebook_id)]);setSelectedOpacBook(ebook);setOpacState("available");await checkActiveLoan(ebook.ebook_id);}).catch(error=>{if(controller.signal.aborted)return;setOpacState("unavailable");setOpacError(safeMessage(error,"This eBook could not be resolved."));if(error instanceof ApiError&&error.status===401)setCurrentPatron(null);});
+    return()=>controller.abort();
+  }, [currentPatron,routeRevision]);
 
 
   const fetchIssues = async () => {
@@ -215,15 +256,12 @@ export default function App() {
 
   const fetchConfig = async () => {
     try {
-      const res = await fetch("/api/admin/config/status", { credentials: "include" });
-      if (res.ok) {
-        const data = await res.json();
-        setKohaConfig(data);
-        setConfigApiUrl(data.kohaApiUrl);
-        setConfigSimulated(data.useSimulatedKoha);
-      }
+      const data = await portalApi.capabilities();
+      setKohaConfig({pdfStorageMode:data.catalogMode});
+      setConfigSimulated(false);
+      setConfigLoaded(true);
     } catch (err) {
-      console.error("Error fetching config:", err);
+      setConfigLoaded(false);
     }
   };
 
@@ -235,32 +273,25 @@ export default function App() {
   // Log in patron through server proxy
   const handlePatronLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    console.info("LOGIN_SUBMIT_STARTED");
     setLoginError("");
     setIsLoggingIn(true);
     try {
-      const res = await fetch("/api/auth/patron/login", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cardnumber: loginCardnumber, password: loginPassword })
-      });
-      const data = await safeResponseJson(res);
-      if (res.ok && data.authenticated) {
-        const meResponse = await fetch("/api/auth/me", { credentials: "include" });
-        const me = await safeResponseJson(meResponse);
-        if (!meResponse.ok || !me?.authenticated || me.user?.role !== "PATRON") throw new Error("SESSION_NOT_PERSISTED");
+      const data=await portalApi.patronLogin(loginCardnumber,loginPassword);
+      if(data.authenticated){
+        const me=await portalApi.session();
+        if(!me.authenticated||me.user?.role!=="PATRON")throw new Error("SESSION_NOT_PERSISTED");
         setCurrentPatron(me.user);
+        const opacEntry=readOpacDestination();
+        if(opacEntry.destination){setActiveTab("catalog");window.history.replaceState(null,"",safeInternalDestination(opacEntry.destination));}
+        else{setActiveTab("dashboard");window.history.replaceState(null,"","/dashboard");}
         setLoginPassword("");
+        console.info("LOGIN_SUCCESS");
         triggerNotification(`Welcome, ${data.user.firstname} ${data.user.surname}!`);
-        // Check if there is an active loan for the currently selected book in OPAC
-        if (selectedOpacBook) {
-          checkActiveLoan(selectedOpacBook.koha_biblio_id);
-        }
-      } else {
-        setLoginError(data?.error?.message || "Authentication failed. Please try again.");
       }
     } catch (err) {
-      setLoginError(err instanceof Error && err.message === "SESSION_NOT_PERSISTED" ? "Koha authentication succeeded, but the portal session was not saved." : "The authentication service could not be reached.");
+      console.warn("LOGIN_FAILURE",diagnosticReason(err));
+      setLoginError(err instanceof Error&&err.message==="SESSION_NOT_PERSISTED"?"We could not sign you in. Please try again.":loginMessage(err));
     } finally {
       setIsLoggingIn(false);
     }
@@ -300,10 +331,7 @@ export default function App() {
   };
 
   // Sign out admin
-  const logout = async () => {
-    const response = await fetch("/api/auth/logout", { method: "POST", credentials: "include" });
-    if (!response.ok) throw new Error((await safeResponseJson(response))?.error?.message || "Logout failed.");
-  };
+  const logout = () => portalApi.logout();
   const handleAdminLogout = async () => {
     try { await logout(); } catch (error) { triggerNotification(error instanceof Error ? error.message : "Logout failed.", "error"); }
     finally { setAdminAuthenticated(false); setAdminLoginUser(""); setAdminLoginPass(""); setPortalMode("landing"); }
@@ -312,97 +340,68 @@ export default function App() {
   // Sign out patron
   const handlePatronLogout = async () => {
     try { await logout(); } catch (error) { triggerNotification(error instanceof Error ? error.message : "Logout failed.", "error"); }
-    finally { setCurrentPatron(null); setPatronActiveLoan(null); setLoginCardnumber(""); setLoginPassword(""); setLoginError(""); setSelectedOpacBook(null); setPortalMode("landing"); }
+    finally { setCurrentPatron(null); setPatronActiveLoan(null);setMyLoans([]);setMyLoansError(""); setReaderToken("");setActiveReaderEbook(null);setActiveReaderIssue(null);setLoginCardnumber(""); setLoginPassword(""); setLoginError(""); setSelectedOpacBook(null);setSelectedCatalogResult(null); setPortalMode("student");setActiveTab("catalog");window.history.replaceState(null,"","/catalogue"); }
   };
 
   // Check if current patron has an active loan for this book
   const checkActiveLoan = async (biblioId: string) => {
     try {
-      const res = await fetch(`/api/issues/check-active?ebook_id=${encodeURIComponent(biblioId)}`, { credentials: "include" });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.hasActive) {
-          setPatronActiveLoan(data.issue);
-        } else {
-          setPatronActiveLoan(null);
-        }
-      }
+      const data=await portalApi.activeIssue(biblioId);setPatronActiveLoan(data.hasActive&&data.issue?data.issue:null);
     } catch (err) {
-      console.error("Error checking active loan:", err);
+      setLoanStatusMsg({type:"error",text:safeMessage(err,"The current issue status could not be loaded.")});
     }
   };
 
   // Issue eBook Digital Loan (student clicks "Issue eBook")
   const issueEbookLoan = async () => {
-    if (!currentPatron || !selectedOpacBook) return;
+    if (!currentPatron || !selectedOpacBook||issueSubmitting) return;
     setLoanStatusMsg(null);
+    setIssueSubmitting(true);
     try {
-      const res = await fetch("/api/issues", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ ebook_id: selectedOpacBook.ebook_id })
-      });
-      const data = await res.json();
-      if (res.ok) {
-        setPatronActiveLoan(data.issue);
-        setLoanStatusMsg({ type: "success", text: data.message });
-        triggerNotification("Digital eBook loan created successfully!");
-        fetchIssues(); // Refresh dashboard list
-      } else {
-        setLoanStatusMsg({ type: "error", text: data.error?.message || "Lending policy restriction" });
-      }
+      const data=await portalApi.createIssue(selectedOpacBook.ebook_id);setPatronActiveLoan(data.issue);setReaderError("");setOpacError("");setOpacState("available");setLoanStatusMsg({type:"success",text:data.message});triggerNotification("Digital eBook loan created successfully!");void fetchMyLoans();
     } catch (err) {
-      setLoanStatusMsg({ type: "error", text: "Server error creating digital loan." });
-    }
+      setLoanStatusMsg({type:"error",text:safeMessage(err,"The digital issue could not be created.")});if(err instanceof ApiError&&err.status===401)setCurrentPatron(null);
+    } finally{setIssueSubmitting(false);}
   };
 
   // Return loan early (Librarian or student can return)
   const returnEbookLoan = async (issueId: string, refreshTabAfter: boolean = true) => {
+    if(returnSubmitting||!window.confirm("Return this eBook now? Reader access will end immediately."))return;
+    setReturnSubmitting(true);
     try {
-      const res = await fetch(`/api/issues/${issueId}/return`, {
-        method: "POST", credentials: "include"
-      });
-      if (res.ok) {
-        triggerNotification("eBook returned and license freed successfully!");
-        fetchIssues();
-        fetchReports();
-        if (currentPatron && selectedOpacBook) {
-          checkActiveLoan(selectedOpacBook.koha_biblio_id);
-        }
-      } else {
-        triggerNotification("Failed to return eBook", "error");
-      }
+      const data=await portalApi.returnIssue(issueId);setPatronActiveLoan(data.issue);setReaderToken("");setActiveReaderEbook(null);setActiveReaderIssue(null);setActiveTab("catalog");triggerNotification("eBook returned. Reader access has ended.");
     } catch (err) {
-      console.error("Error returning book:", err);
-    }
+      triggerNotification(safeMessage(err,"The eBook could not be returned."),"error");
+    } finally{setReturnSubmitting(false);}
   };
+  const handleAdminSessionExpired=useCallback(()=>{setAdminAuthenticated(false);setAdminLoginError("Your librarian session has expired. Please sign in again.");},[]);
+
+  const returnMyEbook=async(loan:MyEbookLoan)=>{if(returningLoanId||!window.confirm("Return this eBook? You will lose access immediately after it is returned."))return;setReturningLoanId(loan.loan_id);try{const response=await portalApi.returnLoan(loan.loan_id);setMyLoans(current=>current.map(item=>item.loan_id===response.loan.loan_id?response.loan:item));if(activeReaderIssue?.issue_id===loan.reader_issue_id){setReaderToken("");setActiveReaderEbook(null);setActiveReaderIssue(null);}if(patronActiveLoan?.issue_id===loan.loan_id)setPatronActiveLoan({...patronActiveLoan,status:"RETURNED"});triggerNotification("eBook returned. Reader access has ended.");}catch(error){if(error instanceof ApiError&&error.status===401){const session=await portalApi.session().catch(()=>undefined);if(patronSessionIsInvalid(session)){setCurrentPatron(null);setActiveTab("catalog");setLoginError("Your session has expired. Please sign in again.");return;}triggerNotification("The return could not be completed because your session could not be verified. Please try again.","error");return;}triggerNotification(safeMessage(error,"The eBook could not be returned."),"error");}finally{setReturningLoanId(null);}};
+
+  const openMyEbook=async(loan:MyEbookLoan)=>{if(!currentPatron||!loan.can_read||loan.status!=="active"||openingLoanId)return;setOpeningLoanId(loan.loan_id);setReaderError("");try{const data=await portalApi.createReaderSession(loan.reader_issue_id,loan.ebook_id);const token=data.readerToken||data.token;if(!token||data.issueId!==loan.reader_issue_id)throw new ApiError(502,"READER_SESSION_RESPONSE_INVALID","The portal returned an invalid reader session.");const ebook:Ebook={ebook_id:loan.ebook_id,koha_biblio_id:loan.biblio_id,title:loan.title,author:loan.author,year:0,isbn:"N/A",pages:1,file_ref:"protected",file_type:"PDF",fileAvailable:true,download_allowed:false,access_policy:{issue_duration_days:0,allowed_departments:["All"]}};const issue:EbookIssue={issue_id:loan.reader_issue_id,koha_patron_id:currentPatron.kohaPatronId,patron_name:`${currentPatron.firstname} ${currentPatron.surname}`.trim(),ebook_id:loan.ebook_id,ebook_title:loan.title,ebook_author:loan.author,issued_at:loan.issued_at,expires_at:loan.due_at,status:"ACTIVE"};setReaderToken(token);setActiveReaderEbook(ebook);setActiveReaderIssue(issue);setReaderReturnTab("loans");const progress=await portalApi.progress(loan.reader_issue_id).catch(()=>null);setReaderCurrentPage(Math.max(1,Number(progress?.locationValue)||1));setActiveTab("reader");}catch(error){setReaderError(readerSessionMessage(error));triggerNotification(readerSessionMessage(error),"error");await fetchMyLoans();if(error instanceof ApiError&&error.status===401){setCurrentPatron(null);setActiveTab("catalog");}}finally{setOpeningLoanId(null);}};
 
   // Start reading secure stream
   const startReadingEbook = async () => {
-    if (!currentPatron || !selectedOpacBook || !patronActiveLoan) return;
+    if (!currentPatron || !selectedOpacBook || !patronActiveLoan || readerLoading) return;
     setReaderError("");
+    setLoanStatusMsg(null);
     setReaderLoading(true);
     try {
       // 1. Request temporary single-use access token
-      const res = await fetch("/api/secure/request-token", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ issue_id: patronActiveLoan.issue_id, ebook_id: selectedOpacBook.ebook_id })
-      });
-      const data = await res.json();
-      if (res.ok && data.token) {
-        setReaderToken(data.token);
+      const active=await portalApi.activeIssue(selectedOpacBook.ebook_id);if(!active.hasActive||!active.issue)throw new ApiError(403,"ISSUE_NOT_ACTIVE","Reader access has ended.");setPatronActiveLoan(active.issue);
+      const data=await portalApi.createReaderSession(active.issue.issue_id,selectedOpacBook.ebook_id);
+      const token=data.readerToken||data.token;
+      if(token&&data.issueId===active.issue.issue_id){
+        setReaderToken(token);
         setActiveReaderEbook(selectedOpacBook);
-        setActiveReaderIssue(patronActiveLoan);
-        setReaderCurrentPage(1);
+        setActiveReaderIssue(active.issue);
+        setReaderReturnTab("catalog");
+        const progress=await portalApi.progress(active.issue.issue_id).catch(()=>null);
+        setReaderCurrentPage(Math.max(1,Number(progress?.locationValue)||1));
         setActiveTab("reader");
-      } else {
-        setReaderError(data.error?.message || "Failed to generate reading access token");
-      }
+      }else throw new ApiError(502,"READER_SESSION_RESPONSE_INVALID","The portal returned an invalid reader session.");
     } catch (err) {
-      setReaderError("Failed to initiate secure reading session.");
+      setReaderError(readerSessionMessage(err));if(err instanceof ApiError&&err.status===401){setReaderToken("");setCurrentPatron(null);}
     } finally {
       setReaderLoading(false);
     }
@@ -411,55 +410,8 @@ export default function App() {
   // Log reading progress periodically
   const logReadingProgress = async (issueId: string, page: number, seconds: number) => {
     try {
-      await fetch("/api/reading-history", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({
-          issue_id: issueId,
-          last_page: page,
-          time_spent_seconds: seconds
-        })
-      });
-      fetchReports(); // Refresh dashboard logs
-    } catch (err) {
-      console.error("Error logging progress:", err);
-    }
-  };
-
-  // Handle book download (with logging)
-  const handleSecureDownload = async () => {
-    if (!activeReaderIssue || !activeReaderEbook || !readerToken) return;
-    
-    // Log download attempt
-    try {
-      const logRes = await fetch("/api/download-logs", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({
-          issue_id: activeReaderIssue.issue_id,
-          allowed: activeReaderEbook.download_allowed
-        })
-      });
-      fetchReports();
-
-      if (activeReaderEbook.download_allowed) {
-        // Direct download utilizing the secure stream token
-        const downloadUrl = `/api/secure/stream-pdf?token=${readerToken}`;
-        const a = document.createElement("a");
-        a.href = downloadUrl;
-        a.download = `${activeReaderEbook.title}.pdf`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        triggerNotification("Starting secure eBook download.");
-      } else {
-        triggerNotification("Download BLOCKED under current licensing & copyright controls.", "error");
-      }
-    } catch (err) {
-      console.error("Error downloading ebook:", err);
-    }
+      if(Number.isSafeInteger(page)&&page>0&&seconds>=0)await portalApi.saveProgress(issueId,page,seconds);
+    } catch { /* Progress failures must not interrupt PDF rendering. */ }
   };
 
   // Search Koha API for Biblionumber to register in Portal
@@ -485,7 +437,7 @@ export default function App() {
     }
   };
 
-  // Convert uploaded PDF file to base64
+  // Keep only the selected File reference; multipart upload streams it to the server.
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -495,14 +447,9 @@ export default function App() {
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      const base64String = (reader.result as string).split(",")[1];
-      setUploadedBase64(base64String);
-      setUploadedFileName(file.name);
-      triggerNotification(`File "${file.name}" uploaded successfully to memory.`);
-    };
-    reader.readAsDataURL(file);
+    setUploadedFile(file);
+    setUploadedFileName(file.name);
+    triggerNotification(`Selected "${file.name}" (${(file.size/1024/1024).toFixed(2)} MiB).`);
   };
 
   // Register Ebook in Issuing Portal
@@ -525,8 +472,6 @@ export default function App() {
             issue_duration_days: newEbookPolicyDays,
             allowed_departments: newEbookAllowedDepts
           },
-          file_base64: uploadedBase64 || null,
-          file_name: uploadedFileName || null
         })
       });
       const data = await res.json();
@@ -536,7 +481,8 @@ export default function App() {
         // Clear state
         setRegisterBiblioId("");
         setTempBiblioData(null);
-        setUploadedBase64("");
+        if(uploadedFile){const formData=new FormData();formData.append("file",uploadedFile);const uploadResponse=await fetch(`/api/admin/ebooks/${data.ebook.ebook_id}/file`,{method:"POST",credentials:"include",body:formData});if(!uploadResponse.ok){const uploadError=await safeResponseJson(uploadResponse);throw new Error(uploadError?.error?.message||"eBook registered, but PDF upload failed.");}}
+        setUploadedFile(null);
         setUploadedFileName("");
         fetchEbooks();
       } else {
@@ -586,12 +532,16 @@ export default function App() {
 
   // Quick select helper in OPAC/Student catalog
   const handleOpacSelectBook = (book: Ebook) => {
+    const biblioId=Number(book.koha_biblio_id);const result=catalogSearchResults.find(item=>item.kohaBiblioId===biblioId)??null;setSelectedCatalogResult(result);window.history.pushState(null,"",`/ebooks/access?biblioId=${encodeURIComponent(String(biblioId))}`);
+    if(book.ebook_id.startsWith("catalog-search:")){if(catalogMode==="local"){const existing=ebooks.find(item=>Number(item.koha_biblio_id)===biblioId);if(existing){setSelectedOpacBook({...existing,publisher:result?.publisher??existing.publisher});setLoanStatusMsg(null);void checkActiveLoan(existing.ebook_id);}return;}setOpacState("resolving");setOpacError("");void portalApi.resolveBiblio(biblioId).then(async({ebook})=>{const enriched={...ebook,publisher:result?.publisher??ebook.publisher};setEbooks(current=>[enriched,...current.filter(item=>item.ebook_id!==ebook.ebook_id)]);setSelectedOpacBook(enriched);setOpacState("available");await checkActiveLoan(ebook.ebook_id);}).catch(error=>{setOpacState("unavailable");setOpacError(safeMessage(error,"This eBook could not be resolved."));});return;}
     setSelectedOpacBook(book);
     setLoanStatusMsg(null);
     if (currentPatron) {
-      checkActiveLoan(book.koha_biblio_id);
+      checkActiveLoan(book.ebook_id);
     }
   };
+
+  const visibleCatalogBooks:Ebook[]=opacSearchQuery.trim().length>=2?catalogSearchResults.map(result=>({ebook_id:`catalog-search:${result.kohaBiblioId}`,koha_biblio_id:String(result.kohaBiblioId),title:result.title,author:result.author??"Unknown author",year:Number(result.publicationYear)||0,isbn:result.isbn??"N/A",publisher:result.publisher,pages:0,file_ref:"protected",file_type:"PDF",fileAvailable:result.available,download_allowed:false,access_policy:{issue_duration_days:7,allowed_departments:["All"]}})):catalogMode==="local"?ebooks:[];
 
   // =========================================================
   // RENDER
@@ -600,7 +550,7 @@ export default function App() {
   if (!authChecked) return <div className="bg-[#F9F7F2] min-h-screen flex items-center justify-center font-mono text-sm">Restoring secure session...</div>;
 
   return (
-    <div id="main-container" className="bg-[#F9F7F2] min-h-screen flex flex-col text-[#121212] font-sans overflow-x-hidden antialiased">
+    <div id="main-container" className="cui-portal min-h-screen flex flex-col font-sans overflow-x-hidden antialiased">
 
       {/* Toast Notification */}
       {notification && (
@@ -693,7 +643,7 @@ export default function App() {
               <div className="mt-8 flex items-center justify-center gap-3">
                 <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse"></span>
                 <span className="text-[10px] font-mono uppercase tracking-widest text-black/40">
-                  Koha REST API — Connected at {kohaConfig.kohaApiUrl || "Not Configured"}
+                  Library services are connected through the secure portal
                 </span>
               </div>
             </div>
@@ -786,9 +736,9 @@ export default function App() {
                       KOHA <span className="text-xs font-mono font-bold tracking-widest text-white/40 block mt-0.5">LIBRARIAN CONSOLE</span>
                     </h1>
                     <div className="flex items-center gap-2 mt-3">
-                      <span className={`w-2.5 h-2.5 rounded-full ${kohaConfig.useSimulatedKoha ? 'bg-amber-500' : 'bg-green-500'} animate-pulse`}></span>
+                      <span className="w-2.5 h-2.5 rounded-full bg-green-500 animate-pulse"></span>
                       <span className="text-[10px] font-mono uppercase text-white/50">
-                        {kohaConfig.useSimulatedKoha ? "Sim Mode" : "Live Koha"}
+                        {kohaConfig.pdfStorageMode === "koha" ? "Koha-backed" : "Portal storage"}
                       </span>
                     </div>
                   </div>
@@ -796,7 +746,8 @@ export default function App() {
                   <nav className="space-y-1">
                     {([
                       { id: "dashboard", label: "Dashboard", Icon: TrendingUp },
-                      { id: "catalog", label: "eBook Inventory", Icon: Book },
+                      ...(configLoaded&&kohaConfig.pdfStorageMode === "local" ? [{ id: "catalog", label: "eBook Inventory", Icon: Book }] : []),
+                      { id: "admin-ebooks", label: "eBook Administration", Icon: ShieldCheck },
                       { id: "circulation", label: "Circulation Logs", Icon: RefreshCw },
                       { id: "reports", label: "Audits & Reports", Icon: FileText },
                       { id: "config", label: "Koha REST Setup", Icon: Settings },
@@ -804,7 +755,7 @@ export default function App() {
                       <button
                         key={id}
                         id={`nav-btn-${id}`}
-                        onClick={() => setActiveTab(id)}
+                        onClick={() => navigateAdmin(id)}
                         className={`w-full text-left px-4 py-3 font-mono text-sm font-bold uppercase tracking-wider transition-all flex items-center gap-3 ${
                           activeTab === id
                             ? "bg-amber-500 text-black"
@@ -914,11 +865,11 @@ export default function App() {
                               </div>
                               <div className="flex justify-between pb-2 border-b border-black/5">
                                 <span className="text-black/50 uppercase">Mode</span>
-                                <span className="font-bold text-amber-600">{kohaConfig.useSimulatedKoha ? "Simulated" : "Live Proxy"}</span>
+                                <span className="font-bold text-amber-600">{kohaConfig.pdfStorageMode === "koha" ? "Koha-backed" : "Portal storage"}</span>
                               </div>
                               <div className="flex justify-between">
                                 <span className="text-black/50 uppercase">Staff ID</span>
-                                <span className="font-bold truncate max-w-[120px]">{kohaConfig.kohaClientId || "Not Set"}</span>
+                                <span className="font-bold truncate max-w-[120px]">Managed by server</span>
                               </div>
                             </div>
                             <button onClick={() => setActiveTab("config")} className="w-full py-2.5 bg-[#121212] text-white hover:bg-black font-mono text-xs uppercase font-bold tracking-wider">
@@ -928,9 +879,9 @@ export default function App() {
 
                           <div className="bg-white border-2 border-black/10 p-5 space-y-2">
                             <div className="text-xs font-mono uppercase tracking-widest text-black/40 mb-2">Quick Actions</div>
-                            <button onClick={() => setActiveTab("catalog")} className="w-full text-left text-sm font-serif font-bold hover:text-amber-700 flex items-center gap-2 py-1">
+                            {configLoaded&&kohaConfig.pdfStorageMode === "local" && <button onClick={() => setActiveTab("catalog")} className="w-full text-left text-sm font-serif font-bold hover:text-amber-700 flex items-center gap-2 py-1">
                               <Plus className="w-4 h-4" /> Register New eBook
-                            </button>
+                            </button>}
                             <button onClick={() => setActiveTab("reports")} className="w-full text-left text-sm font-serif font-bold hover:text-amber-700 flex items-center gap-2 py-1">
                               <FileText className="w-4 h-4" /> View Audit Logs
                             </button>
@@ -941,7 +892,7 @@ export default function App() {
                   )}
 
                   {/* EBOOK INVENTORY TAB */}
-                  {activeTab === "catalog" && (
+                  {activeTab === "catalog" && configLoaded&&kohaConfig.pdfStorageMode === "local" && (
                     <div id="catalog-tab" className="space-y-10">
                       <div className="flex flex-col md:flex-row md:items-center justify-between border-b-2 border-black pb-4 gap-4">
                         <div>
@@ -1084,6 +1035,10 @@ export default function App() {
                         </div>
                       </div>
                     </div>
+                  )}
+
+                  {activeTab === "admin-ebooks" && (
+                    <AdminEbookDashboard onSessionExpired={handleAdminSessionExpired} />
                   )}
 
                   {/* CIRCULATION TAB */}
@@ -1245,17 +1200,17 @@ export default function App() {
                             <span className="font-mono text-xs font-bold">{configSimulated ? "Enabled" : "Disabled"}</span>
                           </div>
                           <div className="space-y-1.5">
-                            <label className="block text-xs font-mono font-bold uppercase tracking-wider">Koha REST API Base URL</label>
-                            <div className="w-full bg-white border border-black p-2.5 text-sm font-mono">{configApiUrl || "Not configured"}</div>
+                            <label className="block text-xs font-mono font-bold uppercase tracking-wider">Koha connection</label>
+                            <div className="w-full bg-white border border-black p-2.5 text-sm font-mono">Connection details are protected by the server.</div>
                           </div>
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <div className="space-y-1.5">
                               <label className="block text-xs font-mono font-bold uppercase tracking-wider">Staff Username (Client ID)</label>
-                              <div className="w-full bg-white border border-black p-2.5 text-sm font-mono">{kohaConfig?.hasClientId ? "Configured" : "Missing"}</div>
+                              <div className="w-full bg-white border border-black p-2.5 text-sm font-mono">Managed by server</div>
                             </div>
                             <div className="space-y-1.5">
                               <label className="block text-xs font-mono font-bold uppercase tracking-wider">Staff Password (Client Secret)</label>
-                              <div className="w-full bg-white border border-black p-2.5 text-sm font-mono">{kohaConfig?.hasClientSecret ? "Configured" : "Missing"}</div>
+                              <div className="w-full bg-white border border-black p-2.5 text-sm font-mono">Managed by server</div>
                             </div>
                           </div>
                           <div className="pt-4 border-t border-black/10 flex justify-between items-center">
@@ -1281,21 +1236,24 @@ export default function App() {
       {portalMode === "student" && (
         <div id="student-portal" className="flex-1 flex flex-col">
           {/* Student Header */}
-          <header className="bg-white border-b-2 border-black flex items-center justify-between px-6 py-4">
+          <header className="cui-header px-4 sm:px-6 py-3">
             <div className="flex items-center gap-4">
-              <button
-                onClick={() => { setPortalMode("landing"); handlePatronLogout(); }}
-                className="flex items-center gap-1.5 text-xs font-mono uppercase text-black/50 hover:text-black transition-colors"
-              >
-                <ChevronLeft className="w-4 h-4" />
-                Back
-              </button>
-              <div className="h-5 w-px bg-black/20"></div>
-              <div>
-                <span className="text-sm font-serif font-black tracking-tight">KOHA</span>
-                <span className="text-[10px] font-mono text-black/50 ml-2 uppercase tracking-widest">Student Portal</span>
+              <img src={comsatsLogo} alt="COMSATS University Islamabad" className="cui-logo" />
+              <div className="cui-brand-copy">
+                <span className="cui-institution">COMSATS University Islamabad</span>
+                <span className="cui-library">Junaid Zaidi Library</span>
+                <span className="cui-product">Student eBook Portal</span>
               </div>
             </div>
+            <nav aria-label="Student navigation" className="cui-nav">
+              {currentPatron && <button type="button" onClick={()=>navigateStudent("dashboard")} aria-current={activeTab==="dashboard"?"page":undefined}>Dashboard</button>}
+              <button type="button" onClick={()=>navigateStudent("catalog")} aria-current={activeTab==="catalog"?"page":undefined}>eBook Catalogue</button>
+              {currentPatron && (
+                <button type="button" onClick={()=>navigateStudent("loans")} aria-current={activeTab==="loans"?"page":undefined}>My eBooks</button>
+              )}
+              <a href="https://library.comsats.edu.pk/" target="_blank" rel="noopener noreferrer">Library Home <span className="sr-only">(opens in a new tab)</span></a>
+              <button type="button" onClick={()=>setPortalMode("admin")}>Librarian Console</button>
+            </nav>
             {currentPatron ? (
               <div className="flex items-center gap-3">
                 <div className="flex items-center gap-2 bg-green-50 border border-green-300 text-green-900 font-mono text-xs px-3 py-1.5 uppercase font-bold">
@@ -1312,9 +1270,9 @@ export default function App() {
                 </button>
               </div>
             ) : (
-              <div className="flex items-center gap-2 text-amber-700 font-mono text-xs uppercase font-bold bg-amber-50 border border-amber-200 px-3 py-1.5">
-                <AlertTriangle className="w-3.5 h-3.5" />
-                Not Logged In
+              <div className="flex items-center gap-2 text-slate-600 font-mono text-xs uppercase font-bold bg-slate-50 border border-slate-200 px-3 py-1.5">
+                <User className="w-3.5 h-3.5" />
+                Signed out
               </div>
             )}
           </header>
@@ -1323,24 +1281,40 @@ export default function App() {
           {activeTab === "reader" && activeReaderEbook && activeReaderIssue ? (
             /* SECURE READER */
             <div id="secure-reader-frame" className="flex-1 bg-[#121212] text-white flex flex-col">
-              <div className="flex justify-between items-center px-6 py-3 border-b border-white/10">
+              <div className="flex flex-col gap-3 border-b border-white/10 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
                 <div>
-                  <span className="text-[10px] bg-red-600 text-white font-mono font-bold uppercase tracking-widest px-2 py-0.5">SECURE READER</span>
+                  <span className="text-[10px] text-white/70 font-bold uppercase tracking-widest">Junaid Zaidi Library reader</span>
                   <h3 className="font-serif font-black text-lg text-white mt-1">{activeReaderEbook.title}</h3>
                   <p className="text-[11px] font-mono text-white/50">By {activeReaderEbook.author} · Licensed to: <strong className="text-white">{activeReaderIssue.koha_patron_id}</strong></p>
                 </div>
                 <button
                   onClick={() => {
-                    setActiveTab("catalog");
+                    navigateStudent(readerReturnTab);
                     logReadingProgress(activeReaderIssue.issue_id, readerCurrentPage, timeSpentRef.current);
                     timeSpentRef.current = 0;
                   }}
                   className="bg-white/10 hover:bg-white/20 text-white border border-white/10 px-4 py-2 text-xs font-mono uppercase tracking-wider"
                 >
-                  Exit Reader
+                  {readerReturnTab==="loans"?"Back to My eBooks":"Back to book details"}
                 </button>
               </div>
-              <div className="flex-1 flex flex-col bg-zinc-800 relative overflow-hidden select-none">
+              <PdfReader
+                issueId={activeReaderIssue.issue_id}
+                token={readerToken}
+                initialPage={readerCurrentPage}
+                onPageChange={setReaderCurrentPage}
+                onClose={()=>navigateStudent(readerReturnTab)}
+                onAccessEnded={()=>{
+                  setReaderToken("");
+                  setActiveReaderEbook(null);
+                  setActiveReaderIssue(null);
+                  setPatronActiveLoan(null);
+                  setReaderError("Your reading session has expired. Please reopen the book.");
+                  void fetchMyLoans();
+                  navigateStudent(readerReturnTab);
+                }}
+              />
+              {false && <div className="flex-1 flex flex-col bg-zinc-800 relative overflow-hidden select-none">
                 <div className="absolute inset-0 flex items-center justify-center pointer-events-none opacity-[0.03] select-none uppercase font-mono font-bold text-5xl rotate-45 text-white">
                   CONFIDENTIAL · {activeReaderIssue.koha_patron_id}
                 </div>
@@ -1356,7 +1330,7 @@ export default function App() {
                       [Page {readerCurrentPage} — Content streamed securely from Single Storage Repository]
                     </p>
                     <div className="text-[10px] font-mono uppercase tracking-widest text-green-400 bg-black/40 px-3 py-1">
-                      ✓ Print blocked · DevTools protection active · Single file source
+                      Read-online access is controlled by your active library issue.
                     </div>
                   </div>
                 </div>
@@ -1366,9 +1340,9 @@ export default function App() {
                     <button disabled={readerCurrentPage >= activeReaderEbook.pages} onClick={() => setReaderCurrentPage(p => Math.min(activeReaderEbook.pages, p + 1))} className="bg-white/10 hover:bg-white/20 disabled:opacity-30 px-4 py-2 uppercase font-bold">Next</button>
                   </div>
                   {activeReaderEbook.download_allowed ? (
-                    <button onClick={handleSecureDownload} className="bg-green-600 hover:bg-green-700 text-white font-bold px-4 py-2 flex items-center gap-2 uppercase text-[10px]">
+                    <button disabled className="bg-green-600 text-white font-bold px-4 py-2 flex items-center gap-2 uppercase text-[10px]">
                       <Download className="w-3.5 h-3.5" />
-                      Download PDF
+                      Read Online
                     </button>
                   ) : (
                     <div className="text-[10px] text-red-400 bg-red-950/40 border border-red-900/60 px-3 py-2 flex items-center gap-1.5 uppercase font-bold">
@@ -1377,56 +1351,100 @@ export default function App() {
                     </div>
                   )}
                 </div>
-              </div>
+              </div>}
               <div className="bg-[#1a1a1a] px-6 py-3 text-xs font-mono text-white/40">
                 <span className="text-amber-500 font-bold mr-2">SECURE SESSION ACTIVE</span> ·
                 <span className="ml-2">Expires: {new Date(activeReaderIssue.expires_at).toLocaleDateString()}</span>
               </div>
             </div>
+          ) : activeTab === "dashboard" && currentPatron ? (
+            <StudentDashboard
+              patron={currentPatron}
+              loans={myLoans}
+              loading={myLoansLoading}
+              error={myLoansError}
+              openingLoanId={openingLoanId}
+              onRetry={()=>void fetchMyLoans()}
+              onBrowse={()=>navigateStudent("catalog")}
+              onViewLoans={()=>navigateStudent("loans")}
+              onRead={loan=>void openMyEbook(loan)}
+            />
+          ) : activeTab === "loans" && currentPatron ? (
+            <MyEbooks
+              loans={myLoans}
+              loading={myLoansLoading}
+              error={myLoansError}
+              returningLoanId={returningLoanId}
+              openingLoanId={openingLoanId}
+              onRetry={()=>void fetchMyLoans()}
+              onRead={loan=>void openMyEbook(loan)}
+              onReturn={loan=>void returnMyEbook(loan)}
+            />
           ) : (
             /* STUDENT CATALOG VIEW */
             <div className="flex-1 flex flex-col lg:flex-row">
               {/* Left: Catalog */}
               <div id="student-catalog" className="w-full lg:w-80 xl:w-96 border-b lg:border-b-0 lg:border-r border-black/10 bg-white flex flex-col">
                 <div className="p-6 border-b border-black/10">
-                  <h2 className="text-2xl font-serif font-black tracking-tight">eBook Catalog</h2>
-                  <p className="text-[10px] font-mono text-black/40 mt-1 uppercase">Browse and borrow digital titles</p>
-                  <div className="relative mt-4">
+                  <h1 className="text-2xl font-serif font-black tracking-tight">eBook Catalogue</h1>
+                  <p className="text-sm text-black/60 mt-1">Browse digital titles available through Junaid Zaidi Library.</p>
+                  <form className="relative mt-4" onSubmit={event=>{event.preventDefault();if(catalogSearchTimer.current)clearTimeout(catalogSearchTimer.current);void performCatalogSearch(opacSearchQuery);}} role="search">
                     <Search className="absolute left-3 top-3 w-4 h-4 text-black/40" />
+                    <label htmlFor="ebook-search" className="sr-only">Search eBooks by title, author or ISBN</label>
                     <input
+                      id="ebook-search"
                       type="text"
                       value={opacSearchQuery}
                       onChange={(e) => setOpacSearchQuery(e.target.value)}
-                      placeholder="Search title or author..."
-                      className="w-full bg-[#F9F7F2] border border-black/20 pl-10 pr-4 py-2.5 text-sm font-mono focus:outline-none focus:ring-1 focus:ring-black"
+                      placeholder="Search title, author or ISBN..."
+                      className="w-full bg-[#F9F7F2] border border-black/20 pl-10 pr-20 py-2.5 text-sm font-mono focus:outline-none focus:ring-1 focus:ring-black"
                     />
-                  </div>
+                    {opacSearchQuery&&<button type="button" onClick={()=>setOpacSearchQuery("")} className="absolute right-2 top-2 px-2 py-1 text-xs font-bold">Clear</button>}
+                  </form>
                 </div>
                 <div className="flex-1 overflow-y-auto divide-y divide-black/5">
-                  {ebooks.filter(e =>
-                    e.title.toLowerCase().includes(opacSearchQuery.toLowerCase()) ||
-                    e.author.toLowerCase().includes(opacSearchQuery.toLowerCase())
-                  ).map((book) => (
+                  {currentPatron && contentServiceStatus === "checking" && (
+                    <div role="status" aria-live="polite" className="p-5 text-sm text-black/60">Loading the eBook catalogue…</div>
+                  )}
+                  {currentPatron && contentServiceStatus === "unavailable" && (
+                    <div role="alert" className="m-4 rounded border border-amber-300 bg-amber-50 p-4 text-amber-950">
+                      <p className="text-sm font-semibold">{contentServiceError}</p>
+                      <button type="button" onClick={()=>void fetchEbooks()} className="mt-3 text-sm font-bold underline">Retry catalogue</button>
+                    </div>
+                  )}
+                  {currentPatron&&catalogSearchState==="initial"&&catalogMode==="koha"&&<div className="p-6 text-sm text-black/60">Search the Junaid Zaidi Library eBook collection by title, author or ISBN.</div>}
+                  {catalogSearchState==="searching"&&<div role="status" aria-live="polite" className="p-6 text-sm text-black/60">Searching library eBooks…</div>}
+                  {catalogSearchState==="empty"&&<div className="p-6 text-sm text-black/60">No matching eBooks were found.</div>}
+                  {catalogSearchState==="error"&&<div role="alert" className="m-4 rounded border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950"><p>{catalogSearchError}</p><button type="button" onClick={()=>void performCatalogSearch(opacSearchQuery)} className="mt-3 font-bold underline">Try again</button></div>}
+                  {visibleCatalogBooks.map((book) => {
+                    const searchResult = catalogSearchResults.find(result => String(result.kohaBiblioId) === book.koha_biblio_id);
+                    return (
                     <button
                       key={book.ebook_id}
                       onClick={() => handleOpacSelectBook(book)}
-                      className={`w-full text-left p-5 hover:bg-amber-50/60 transition-colors flex justify-between items-start ${
-                        selectedOpacBook?.ebook_id === book.ebook_id ? "bg-amber-50 border-l-4 border-amber-500" : "border-l-4 border-transparent"
+                      className={`w-full text-left p-5 hover:bg-amber-50/60 transition-colors flex items-start gap-4 ${
+                        selectedOpacBook?.koha_biblio_id === book.koha_biblio_id ? "bg-amber-50 border-l-4 border-amber-500" : "border-l-4 border-transparent"
                       }`}
                     >
-                      <div>
+                      <div className="cui-catalog-cover"><BookOpen aria-hidden="true" /></div>
+                      <div className="min-w-0 flex-1">
+                        <span className={`cui-status-badge ${book.fileAvailable===false?"cui-status-unavailable":"cui-status-available"}`}>{book.fileAvailable===false?"Unavailable":"Available as eBook"}</span>
                         <h4 className="font-serif font-black text-base text-[#121212] leading-snug">{book.title}</h4>
                         <p className="text-xs text-black/50 font-mono mt-1">By {book.author}</p>
-                        <span className="inline-block bg-black text-white text-[9px] font-mono font-bold px-1.5 py-0.5 uppercase mt-2">Biblio #{book.koha_biblio_id}</span>
+                        {searchResult&&<p className="text-xs text-black/50 mt-2">
+                          {[searchResult.publisher,searchResult.publicationYear,searchResult.isbn&&`ISBN ${searchResult.isbn}`].filter(Boolean).join(" · ")}
+                        </p>}
+                        <span className="inline-block mt-2 text-xs font-bold text-[#00317a] underline underline-offset-4">View eBook</span>
                       </div>
                       <ArrowRight className="w-4 h-4 shrink-0 text-black/30 self-center ml-2" />
                     </button>
-                  ))}
-                  {ebooks.length === 0 && (
+                    );
+                  })}
+                  {catalogMode==="local"&&visibleCatalogBooks.length === 0 && catalogSearchState==="initial" && contentServiceStatus !== "checking" && contentServiceStatus !== "unavailable" && (
                     <div className="p-8 text-center text-black/40">
                       <Book className="w-10 h-10 mx-auto mb-3 text-black/20" />
-                      <p className="text-xs font-mono uppercase">No eBooks available yet.</p>
-                      <p className="text-[10px] font-mono mt-1 text-black/30">Ask your librarian to add titles.</p>
+                      <p className="text-sm font-semibold">No digital titles are currently available.</p>
+                      <a className="inline-block mt-3 text-sm underline" href="https://library.comsats.edu.pk/" target="_blank" rel="noopener noreferrer">Explore Junaid Zaidi Library resources</a>
                     </div>
                   )}
                 </div>
@@ -1434,7 +1452,13 @@ export default function App() {
 
               {/* Right: Detail / Access Panel */}
               <div id="student-detail" className="flex-1 p-6 lg:p-10 overflow-y-auto">
-                {!selectedOpacBook ? (
+                {sessionError ? (
+                  <div role="alert" className="max-w-xl mx-auto mt-10 border-2 border-red-300 bg-red-50 p-6"><h3 className="font-serif font-black text-2xl">Session check failed</h3><p className="mt-2 font-mono text-sm text-red-900">{sessionError}</p><button type="button" onClick={()=>window.location.reload()} className="mt-4 bg-black text-white px-4 py-2 font-mono text-xs uppercase">Retry</button></div>
+                ) : opacState === "resolving" ? (
+                  <div role="status" aria-live="polite" className="h-full flex flex-col items-center justify-center text-center"><RefreshCw className="w-10 h-10 animate-spin mb-4"/><h3 className="font-serif font-black text-2xl">Resolving eBook</h3><p className="font-mono text-sm text-black/60 mt-2">Checking the library's protected digital copy…</p></div>
+                ) : opacState === "unavailable" ? (
+                  <div role="alert" className="max-w-xl mx-auto mt-10 border-2 border-amber-300 bg-amber-50 p-6"><h3 className="font-serif font-black text-2xl">eBook unavailable</h3><p className="mt-2 font-mono text-sm text-amber-950">{opacError}</p></div>
+                ) : !selectedOpacBook ? (
                   currentPatron ? (
                     <div className="h-full flex flex-col items-center justify-center text-center text-black/40">
                       <BookOpen className="w-20 h-20 text-black/15 mb-6" />
@@ -1442,25 +1466,35 @@ export default function App() {
                       <p className="text-sm font-mono max-w-sm mt-3 leading-relaxed">Choose a title from the catalog on the left to view details and borrow it.</p>
                     </div>
                   ) : (
-                    <form onSubmit={handlePatronLogin} className="max-w-md mx-auto mt-10 bg-white border-2 border-black p-6 space-y-4">
-                      <h3 className="font-serif font-black text-3xl">Student Login</h3>
-                      <p className="text-xs font-mono text-black/50">Log in with Koha to load the protected eBook catalog.</p>
-                      {loginError && <p className="text-xs font-mono font-bold text-red-700 bg-red-50 p-2">{loginError}</p>}
-                      <input type="text" name="koha-cardnumber-primary" autoComplete="off" value={loginCardnumber} onChange={(e) => setLoginCardnumber(e.target.value)} placeholder="Koha card number" className="w-full border border-black p-2.5 font-mono text-sm" required />
-                      <input type="password" name="koha-password-primary" autoComplete="new-password" value={loginPassword} onChange={(e) => setLoginPassword(e.target.value)} placeholder="Password" className="w-full border border-black p-2.5 font-mono text-sm" required />
-                      <button type="submit" disabled={isLoggingIn} className="w-full py-3 bg-[#121212] text-white font-mono text-sm uppercase font-bold">{isLoggingIn ? "Verifying with Koha..." : "Log In"}</button>
+                    <form onSubmit={handlePatronLogin} className="cui-login-card max-w-md mx-auto mt-6 sm:mt-10 p-6 sm:p-8 space-y-5">
+                      <p className="cui-eyebrow">Knowledge in your Hands</p>
+                      <h1 className="font-serif font-black text-3xl">Student eBook Portal</h1>
+                      <p className="text-sm text-black/65">Sign in with your library account to issue and read available eBooks.</p>
+                      {loginError && <p role="alert" aria-live="assertive" className="text-xs font-mono font-bold text-red-700 bg-red-50 p-2">{loginError}</p>}
+                      <div><label htmlFor="primary-cardnumber" className="cui-label">Username or card number</label><input id="primary-cardnumber" type="text" name="koha-cardnumber-primary" autoComplete="username" value={loginCardnumber} onChange={(e) => setLoginCardnumber(e.target.value)} className="cui-input" required /></div>
+                      <div><label htmlFor="primary-password" className="cui-label">Password</label><input id="primary-password" type="password" name="koha-password-primary" autoComplete="current-password" value={loginPassword} onChange={(e) => setLoginPassword(e.target.value)} className="cui-input" required /></div>
+                      <button type="submit" disabled={isLoggingIn} className="cui-primary-button w-full">{isLoggingIn ? "Signing in…" : "Sign in"}</button>
+                      <a className="block text-center text-sm underline" href="https://library.comsats.edu.pk/" target="_blank" rel="noopener noreferrer">Visit the Junaid Zaidi Library website</a>
                     </form>
                   )
                 ) : (
-                  <div className="max-w-2xl space-y-6">
-                    <div>
-                      <span className="font-mono text-xs bg-black text-white px-2 py-0.5 font-bold uppercase">Koha Biblio #{selectedOpacBook.koha_biblio_id}</span>
-                      <h2 className="text-4xl font-serif font-black tracking-tight mt-3 leading-snug">{selectedOpacBook.title}</h2>
-                      <p className="text-base font-mono text-black/60 mt-1">By {selectedOpacBook.author} · {selectedOpacBook.year} · {selectedOpacBook.pages} pages</p>
-                      <p className="text-xs font-mono text-black/40 mt-1">ISBN: {selectedOpacBook.isbn}</p>
+                  <div className="max-w-3xl space-y-6">
+                    <div className="flex flex-col gap-6 sm:flex-row">
+                      <div className="cui-detail-cover">{selectedOpacBook.cover_url?<img src={selectedOpacBook.cover_url} alt={`Cover of ${selectedOpacBook.title}`}/>:<BookOpen aria-hidden="true"/>}</div>
+                      <div className="min-w-0 flex-1">
+                        <span className={`cui-status-badge ${selectedOpacBook.fileAvailable===false?"cui-status-unavailable":"cui-status-available"}`}>{selectedOpacBook.fileAvailable===false?"Currently unavailable":"Available as eBook"}</span>
+                        <h2 className="text-3xl font-serif font-black tracking-tight mt-3 leading-snug sm:text-4xl">{selectedOpacBook.title}</h2>
+                        <p className="mt-2 text-base text-black/65">By {selectedOpacBook.author || "Unknown author"}</p>
+                        {(selectedOpacBook.publisher||selectedCatalogResult?.publisher)&&<p className="mt-1 text-sm text-black/60">Published by {selectedOpacBook.publisher||selectedCatalogResult?.publisher}</p>}
+                        <dl className="mt-4 grid gap-2 text-sm sm:grid-cols-2">
+                          <div><dt className="font-bold text-black/45">Publication year</dt><dd>{selectedOpacBook.year||selectedCatalogResult?.publicationYear||"Not supplied"}</dd></div>
+                          <div><dt className="font-bold text-black/45">ISBN</dt><dd>{selectedOpacBook.isbn||"Not supplied"}</dd></div>
+                          {selectedOpacBook.pages>0&&<div><dt className="font-bold text-black/45">Length</dt><dd>{selectedOpacBook.pages} pages</dd></div>}
+                        </dl>
+                      </div>
                     </div>
 
-                    <div className="grid grid-cols-3 gap-3 text-xs font-mono">
+                    <div className="grid grid-cols-1 gap-3 text-xs font-mono sm:grid-cols-3">
                       <div className="bg-white border border-black/10 p-3">
                         <div className="text-[10px] text-black/40 uppercase mb-1">Lending Period</div>
                         <div className="font-bold">{selectedOpacBook.access_policy.issue_duration_days} days</div>
@@ -1477,18 +1511,8 @@ export default function App() {
                       </div>
                     </div>
                     
-                    {/* MARC 856 Visual Representation box on Student Portal */}
-                    <div className="bg-[#121212] text-white p-5 border-l-4 border-amber-500 font-mono text-xs space-y-2">
-                      <div className="text-[10px] text-amber-500 font-bold uppercase tracking-wider">MARC 856 Electronic Access (Discovery Source)</div>
-                      <div className="bg-zinc-900 p-3 rounded space-y-1.5 text-white/90 border border-white/5">
-                        <div><strong className="text-amber-400">Tag 856 40:</strong></div>
-                        <div className="pl-4"><strong>$u (URL):</strong> <span className="underline select-all text-green-300 font-bold">{`${window.location.origin}/?biblio_id=${selectedOpacBook.koha_biblio_id}`}</span></div>
-                        <div className="pl-4"><strong>$y (Link Text):</strong> Issue / Read eBook</div>
-                        <div className="pl-4"><strong>$z (Public Note):</strong> Access controlled by Metropolitan University Library policy.</div>
-                      </div>
-                      <p className="text-[10px] text-white/50 leading-relaxed">
-                        This MARC tag is catalogued in Koha. When clicked in Koha's OPAC, it directs the student directly to this portal landing page.
-                      </p>
+                    <div className="border-l-4 border-[#ffc451] bg-[#eef6ff] p-4 text-sm text-[#062d4f]">
+                      This protected title can be read online while your library loan is active. The file remains within the library's secure delivery service.
                     </div>
 
                     {/* Login / Borrow Section */}
@@ -1547,7 +1571,7 @@ export default function App() {
                             <span className="bg-green-100 text-green-800 border border-green-300 font-bold px-2 py-0.5 uppercase text-[9px]">Verified</span>
                           </div>
 
-                          <div className="grid grid-cols-2 gap-3 text-xs font-mono">
+                          <div className="grid grid-cols-1 gap-3 text-xs font-mono sm:grid-cols-2">
                             <div className="bg-white border border-black/10 p-3">
                               <div className="text-[10px] text-black/40 uppercase mb-1">Allowed Departments</div>
                               <div className="font-bold">{selectedOpacBook.access_policy.allowed_departments.join(", ")}</div>
@@ -1559,11 +1583,11 @@ export default function App() {
                           </div>
 
                           <div className="border-t border-black/10 pt-4">
-                            {patronActiveLoan ? (
+                            {patronActiveLoan?.status === "ACTIVE" ? (
                               <div className="bg-green-50 border-2 border-green-300 p-5 space-y-4">
                                 <h4 className="font-serif font-black text-lg text-green-950 flex items-center gap-2">
                                   <CheckCircle className="w-5 h-5 text-green-600" />
-                                  Active License Found
+                                  Active eBook loan
                                 </h4>
                                 <p className="text-xs font-mono text-green-900">
                                   Expires: <strong>{new Date(patronActiveLoan.expires_at).toLocaleString()}</strong>
@@ -1575,38 +1599,44 @@ export default function App() {
                                     className="bg-green-700 hover:bg-green-800 text-white font-serif font-black text-base px-6 py-3 flex items-center gap-2"
                                   >
                                     <BookOpen className="w-5 h-5" />
-                                    {readerLoading ? "Streaming..." : "Open Secure Reader"}
+                                    {readerLoading ? "Opening reader..." : "Continue Reading"}
                                   </button>
                                   <button
                                     onClick={() => returnEbookLoan(patronActiveLoan.issue_id, false)}
-                                    className="border border-green-300 text-green-800 hover:bg-green-100 font-mono text-xs uppercase px-4"
+                                    disabled={returnSubmitting}
+                                    className="border border-green-300 text-green-800 hover:bg-green-100 disabled:opacity-50 font-mono text-xs uppercase px-4"
                                   >
-                                    Return Early
+                                    {returnSubmitting?"Returning…":"Return eBook"}
                                   </button>
                                 </div>
                               </div>
                             ) : (
                               <div className="space-y-4">
+                                {patronActiveLoan?.status === "RETURNED" && <p role="status" className="text-xs font-mono font-bold text-amber-900 bg-amber-50 border border-amber-200 p-3">This issue was returned. Reader access has ended.</p>}
+                                {patronActiveLoan?.status === "EXPIRED" && <p role="status" className="text-xs font-mono font-bold text-red-900 bg-red-50 border border-red-200 p-3">This issue has expired. Reader access has ended.</p>}
                                 <p className="text-xs font-mono text-black/60 leading-relaxed">
-                                  No active loan found for this eBook. Click below to borrow it and generate a secure reading license.
+                                  No active loan was found for this eBook. Issue it to begin a secure reading session.
                                 </p>
                                 <button
                                   id="btn-issue-ebook"
                                   onClick={issueEbookLoan}
-                                  className="py-3 px-8 bg-amber-600 text-white hover:bg-amber-700 font-serif font-black text-xl tracking-tight flex items-center gap-2"
+                                  disabled={issueSubmitting}
+                                  className="py-3 px-8 bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50 font-serif font-black text-xl tracking-tight flex items-center gap-2"
                                 >
                                   <TrendingUp className="w-5 h-5" />
-                                  Borrow this eBook
+                                  {issueSubmitting?"Issuing…":"Issue eBook"}
                                 </button>
                               </div>
                             )}
                           </div>
 
                           {loanStatusMsg && (
-                            <div className={`p-4 text-xs font-mono font-bold ${
+                            <div role={loanStatusMsg.type==="error"?"alert":"status"} aria-live="polite" className={`p-4 text-xs font-mono font-bold ${
                               loanStatusMsg.type === "success" ? "bg-green-100 text-green-950 border border-green-300" : "bg-red-100 text-red-950 border border-red-300"
                             }`}>{loanStatusMsg.text}</div>
                           )}
+                          {loanStatusMsg?.type==="success"&&<button type="button" onClick={()=>navigateStudent("loans")} className="cui-primary-button inline-flex items-center gap-2">Go to My eBooks <ArrowRight className="h-4 w-4" aria-hidden="true" /></button>}
+                          {readerError&&<div role="alert" aria-live="assertive" className="p-4 text-xs font-mono font-bold bg-red-100 text-red-950 border border-red-300">{readerError}</div>}
                         </div>
                       )}
                     </div>
@@ -1616,6 +1646,13 @@ export default function App() {
             </div>
           )}
         </div>
+      )}
+
+      {portalMode === "student" && activeTab !== "reader" && (
+        <footer className="cui-footer">
+          <div><strong>Junaid Zaidi Library</strong><span>COMSATS University Islamabad · Islamabad Campus</span></div>
+          <div><a href="https://library.comsats.edu.pk/" target="_blank" rel="noopener noreferrer">Official library website <span className="sr-only">(opens in a new tab)</span></a><span>© {new Date().getFullYear()} COMSATS University Islamabad</span></div>
+        </footer>
       )}
 
     </div>
