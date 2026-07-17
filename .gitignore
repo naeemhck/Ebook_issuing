@@ -6,4 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+storage/ebooks/*
+storage/temp/*
+storage/e2e/
+playwright-report/
+test-results/
 .env
