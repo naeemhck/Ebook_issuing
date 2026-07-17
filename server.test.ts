@@ -1,19 +1,62 @@
-import { beforeEach, afterAll, describe, expect, it } from "vitest";
+import { beforeEach, afterEach, afterAll, describe, expect, it } from "vitest";
 import request from "supertest";
 import fs from "fs";
 import path from "path";
 import { createApp } from "./server.js";
 import type { AppConfig } from "./server/config.js";
+import { prisma } from "./server/db/prisma.js";
 
 const databaseTestsEnabled = !!process.env.TEST_DATABASE_URL && process.env.DATABASE_URL === process.env.TEST_DATABASE_URL;
 const file = path.join(process.cwd(), "data-store.json");
 const original = fs.readFileSync(file, "utf8");
-const config: AppConfig = { nodeEnv: "test", port: 3000, kohaApiUrl: "http://koha.test/api/v1", kohaClientId: "", kohaClientSecret: "", useSimulatedKoha: true, sessionSecret: "test-secret-at-least-sixteen", sessionCookieName: "test_session", patronVerifyPath: "/public/patrons/{patronId}/holds", patronAuthTimeoutMs: 10000, adminVerifyPath: "/patrons?_per_page=1", trustProxy: false, databaseUrl: process.env.TEST_DATABASE_URL ?? "postgresql://invalid:invalid@127.0.0.1:1/test", databasePoolMax: 2, databaseSsl: false, sessionTableName: "portal_sessions", issueExpiryJobEnabled: false, issueExpiryJobIntervalMs: 60000, legacyDataFile: "./data-store.json", pdfStorageMode:"local",kohaOauthTokenPath:"/oauth/token",kohaEbookMetadataPath:"/contrib/ebookcontent/ebooks/{biblioId}/metadata",kohaEbookContentPath:"/contrib/ebookcontent/ebooks/{biblioId}/content",kohaFileRequestTimeoutMs:30000,kohaAllowedUploadCategory:"EBOOK_PDF",kohaOauthRefreshSkewSeconds:60 };
+const integrationPdfRoot = path.join(process.cwd(), "storage", "server-test-ebooks");
+const integrationPdfTempRoot = path.join(process.cwd(), "storage", "server-test-temp");
+const fixtureCreator = "server-integration-test";
+const config: AppConfig = { nodeEnv: "test", port: 3000, kohaApiUrl: "http://koha.test/api/v1", kohaClientId: "", kohaClientSecret: "", useSimulatedKoha: true, sessionSecret: "test-secret-at-least-sixteen", sessionCookieName: "test_session", patronVerifyPath: "/public/patrons/{patronId}/holds", patronAuthTimeoutMs: 10000, adminVerifyPath: "/patrons?_per_page=1", trustProxy: false, databaseUrl: process.env.TEST_DATABASE_URL ?? "postgresql://invalid:invalid@127.0.0.1:1/test", databasePoolMax: 2, databaseSsl: false, sessionTableName: "portal_sessions", issueExpiryJobEnabled: false, issueExpiryJobIntervalMs: 60000, legacyDataFile: "./data-store.json", pdfStorageMode:"local",pdfStorageRoot:integrationPdfRoot,pdfTempRoot:integrationPdfTempRoot,kohaOauthTokenPath:"/oauth/token",kohaEbookMetadataPath:"/contrib/ebookcontent/ebooks/{biblioId}/metadata",kohaEbookContentPath:"/contrib/ebookcontent/ebooks/{biblioId}/content",kohaFileRequestTimeoutMs:30000,kohaAllowedUploadCategory:"EBOOK_PDF",kohaOauthRefreshSkewSeconds:60 };
 const emptyDb = () => ({ ebooks: [{ ebook_id: "eb-test", koha_biblio_id: "101", title: "Test", author: "Author", year: 2024, isbn: "x", pages: 10, file_ref: "missing.pdf", file_type: "PDF", download_allowed: false, access_policy: { issue_duration_days: 7, allowed_departments: ["All"] } }], ebook_issues: [], reading_history: [], download_logs: [], categories: [] });
 beforeEach(() => fs.writeFileSync(file, JSON.stringify(emptyDb()), "utf8"));
+const assertTestDatabase = () => {
+  if (!databaseTestsEnabled) throw new Error("Database fixtures require DATABASE_URL to equal TEST_DATABASE_URL.");
+  const databaseName = new URL(process.env.DATABASE_URL!).pathname.slice(1);
+  if (!/test/i.test(databaseName)) throw new Error(`Refusing to modify non-test database ${databaseName}.`);
+};
+const cleanupDatabaseFixtures = async () => {
+  if (!databaseTestsEnabled) return;
+  assertTestDatabase();
+  const ebooks = await prisma.ebook.findMany({ where: { createdBy: fixtureCreator }, select: { id: true, accessPolicyId: true, storageKey: true } });
+  const ebookIds = ebooks.map((ebook) => ebook.id);
+  if (ebookIds.length) {
+    const issues = await prisma.ebookIssue.findMany({ where: { ebookId: { in: ebookIds } }, select: { id: true } });
+    const issueIds = issues.map((issue) => issue.id);
+    await prisma.$transaction([
+      prisma.downloadLog.deleteMany({ where: { issueId: { in: issueIds } } }),
+      prisma.accessEvent.deleteMany({ where: { OR: [{ issueId: { in: issueIds } }, { ebookId: { in: ebookIds } }] } }),
+      prisma.ebookIssue.deleteMany({ where: { id: { in: issueIds } } }),
+      prisma.ebook.deleteMany({ where: { id: { in: ebookIds } } }),
+      prisma.accessPolicy.deleteMany({ where: { id: { in: ebooks.flatMap((ebook) => ebook.accessPolicyId ? [ebook.accessPolicyId] : []) } } }),
+    ]);
+  }
+  fs.rmSync(integrationPdfRoot, { recursive: true, force: true });
+  fs.rmSync(integrationPdfTempRoot, { recursive: true, force: true });
+};
+afterEach(cleanupDatabaseFixtures);
 afterAll(() => fs.writeFileSync(file, original, "utf8"));
 const patron = async (app: any, cardnumber = "student123") => { const agent = request.agent(app); await agent.post("/api/auth/patron/login").send({ cardnumber, password: "password" }).expect(200); return agent; };
 const librarian = async (app: any) => { const agent = request.agent(app); await agent.post("/api/auth/librarian/login").send({ username: "librarian", password: "password" }).expect(200); return agent; };
+const createDatabaseIssue = async (app: any, agent: any, fixture: string, kohaBiblioId: number) => {
+  assertTestDatabase();
+  const pdf = Buffer.from("%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n%%EOF\n");
+  const ebookId = `server-test-${fixture}`;
+  const storageKey = `${ebookId}.pdf`;
+  fs.mkdirSync(integrationPdfRoot, { recursive: true });
+  fs.writeFileSync(path.join(integrationPdfRoot, storageKey), pdf);
+  const policy = await prisma.accessPolicy.create({ data: { name: `Server integration ${fixture}`, allowedDepartments: ["All"], loanDays: 7, maxActiveLoans: 10 } });
+  await prisma.ebook.create({ data: { id: ebookId, kohaBiblioId, source: "LOCAL", titleCache: `Integration ${fixture}`, authorCache: "Test Author", storageKey, originalFilename: `${fixture}.pdf`, fileSizeBytes: BigInt(pdf.length), fileUploadedAt: new Date(), fileVersion: 1, status: "ACTIVE", accessPolicyId: policy.id, createdBy: fixtureCreator } });
+  const response = await agent.post("/api/issues").send({ ebook_id: ebookId });
+  expect(response.status, `Issue fixture creation failed: ${JSON.stringify(response.body)}`).toBe(201);
+  expect(response.body.issue?.issue_id, `Issue fixture response was invalid: ${JSON.stringify(response.body)}`).toEqual(expect.any(String));
+  return { ebookId, issue: response.body.issue as { issue_id: string } };
+};
 
 describe("secure authentication", () => {
   it("returns an anonymous auth status", async () => { const app = await createApp(config); const res = await request(app).get("/api/auth/me").expect(200); expect(res.body).toEqual({ authenticated: false, user: null }); });
@@ -32,10 +75,10 @@ describe("secure authentication", () => {
   it("requires a patron session for a self-service return", async () => { const app = await createApp(config); await request(app).post("/api/loans/loan-1/return").expect(401); });
   it("requires a librarian session for the admin loan overview", async () => { const app = await createApp(config); await request(app).get("/api/admin/loans").expect(401); });
   it("denies a patron access to all admin loan operations", async () => { const app = await createApp(config); const agent = await patron(app); await agent.get("/api/admin/loans").expect(403); await agent.get("/api/admin/loans/00000000-0000-4000-8000-000000000001").expect(403); await agent.post("/api/admin/loans/00000000-0000-4000-8000-000000000001/revoke").expect(403); await agent.post("/api/admin/loans/00000000-0000-4000-8000-000000000001/restore").expect(403); });
-  it.skipIf(!databaseTestsEnabled)("allows a librarian to request the paginated admin loan overview", async () => { const app = await createApp(config); const response = await (await librarian(app)).get("/api/admin/loans?page=1&limit=10").expect(200); expect(response.body).toHaveProperty("loans"); expect(response.body.pagination).toMatchObject({ page: 1, limit: 10 }); });
-  it.skipIf(!databaseTestsEnabled)("prevents a patron from returning another patron's issue", async () => { const app = await createApp(config); const owner = await patron(app); const issue = (await owner.post("/api/issues").send({ ebook_id: "eb-test" }).expect(201)).body.issue; const other = await patron(app, "student789"); await other.post(`/api/issues/${issue.issue_id}/return`).expect(403); });
-  it.skipIf(!databaseTestsEnabled)("uses a 32-byte base64url reader token", async () => { const app = await createApp(config); const agent = await patron(app); const issue = (await agent.post("/api/issues").send({ ebook_id: "eb-test" })).body.issue; const res = await agent.post("/api/secure/request-token").send({ issue_id: issue.issue_id, ebook_id: "eb-test" }).expect(200); expect(res.body.token).toMatch(/^[A-Za-z0-9_-]{43}$/); });
-  it.skipIf(!databaseTestsEnabled)("does not issue a reader token for an expired issue", async () => { const app = await createApp(config); const agent = await patron(app); const issue = (await agent.post("/api/issues").send({ ebook_id: "eb-test" })).body.issue; await agent.post("/api/secure/request-token").send({ issue_id: issue.issue_id }).expect(403); });
+  it.skipIf(!databaseTestsEnabled)("allows a librarian to request the paginated admin loan overview", async () => { const app = await createApp(config); const owner = await patron(app); const { issue } = await createDatabaseIssue(app, owner, "admin-overview", 910001); const response = await (await librarian(app)).get("/api/admin/loans?page=1&limit=10").expect(200); expect(response.body.loans).toEqual(expect.arrayContaining([expect.objectContaining({ loan_id: issue.issue_id })])); expect(response.body.pagination).toMatchObject({ page: 1, limit: 10 }); });
+  it.skipIf(!databaseTestsEnabled)("prevents a patron from returning another patron's issue", async () => { const app = await createApp(config); const owner = await patron(app); const { issue } = await createDatabaseIssue(app, owner, "ownership", 910002); const other = await patron(app, "student789"); await other.post(`/api/issues/${issue.issue_id}/return`).expect(403); });
+  it.skipIf(!databaseTestsEnabled)("uses a 32-byte base64url reader token", async () => { const app = await createApp(config); const agent = await patron(app); const { ebookId, issue } = await createDatabaseIssue(app, agent, "reader-token", 910003); const res = await agent.post("/api/secure/request-token").send({ issue_id: issue.issue_id, ebook_id: ebookId }).expect(200); expect(res.body.token).toMatch(/^[A-Za-z0-9_-]{43}$/); });
+  it.skipIf(!databaseTestsEnabled)("does not issue a reader token for an expired issue", async () => { const app = await createApp(config); const agent = await patron(app); const { ebookId, issue } = await createDatabaseIssue(app, agent, "expired", 910004); const expiredAt = new Date(Date.now() - 60_000); await prisma.ebookIssue.update({ where: { id: issue.issue_id }, data: { status: "EXPIRED", issuedAt: new Date(expiredAt.getTime() - 60_000), expiresAt: expiredAt } }); await agent.post("/api/secure/request-token").send({ issue_id: issue.issue_id, ebook_id: ebookId }).expect(403); });
 });
 
 describe("storage mode isolation",()=>{
