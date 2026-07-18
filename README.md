@@ -55,11 +55,11 @@ When `ISSUE_EXPIRY_JOB_ENABLED=true`, a non-overlapping job expires overdue issu
 - Prisma client not generated: run `npm run prisma:generate` after installing dependencies or changing the schema.
 - Legacy validation errors: run the dry mode, correct or explicitly exclude invalid source rows, and rerun; rows are never silently discarded.
 
-## Protected PDF storage and reader
+## Protected PDF reader
 
-PDFs are uploaded as `multipart/form-data` to the librarian-only file endpoint, written first to `PDF_TEMP_ROOT`, checked for `.pdf`, `application/pdf`, nonzero/maximum size and `%PDF-` signature, hashed with SHA-256, then atomically moved under a random UUID key in `PDF_STORAGE_ROOT`. Replacement registers the new file before deleting the previous file. PostgreSQL stores metadata only; both storage roots must be backed up alongside PostgreSQL and must never be served as static directories.
-
-Configure `PDF_STORAGE_ROOT`, `PDF_TEMP_ROOT`, `PDF_MAX_SIZE_BYTES`, `PDF_READER_IDLE_TIMEOUT_MS`, and `PDF_RANGE_MAX_BYTES`. The server creates directories and rejects a permanent root under `src`, `public`, or `dist`. `PDF_WATERMARK_ENABLED` is reserved; watermarking and malware scanning are not implemented.
+Koha owns protected PDF uploads and validates their type, privacy, permanence,
+category, and current mapping. The portal stores only safe mapping metadata and
+never accepts or reads protected content from its filesystem.
 
 PDF.js uses its Vite-bundled local worker and loads `/api/reader/:issueId/document` with the portal cookie plus an `Authorization: Bearer` reader token. The token is held only in React memory and only its SHA-256 hash is stored. The protected route supports single HTTP byte ranges, caps each range, sends no-store/nosniff headers, and slides idle expiry at most once per 30 seconds without exceeding issue expiry. Reading progress is restored from PostgreSQL and saved through the ownership-checked progress endpoint.
 
@@ -83,22 +83,22 @@ credentials, or raw Koha/database objects. Apply the additive Prisma audit-enum
 migration before enabling the dashboard in a deployed environment. See
 `docs/EBOOK_ADMIN_DASHBOARD_MANUAL_VALIDATION.md` for acceptance steps.
 
-If upload is rejected, check extension, MIME, signature, size limit, and temp-directory permissions. For a blank canvas or worker error, verify the generated `pdf.worker.min.mjs` asset and CSP. For range failures inspect 206/416 headers. Reader-token, issue-expired, or file-missing errors require reopening the active issue after correcting the underlying state.
+For a blank canvas or worker error, verify the generated `pdf.worker.min.mjs` asset and CSP. For range failures inspect the Koha-backed 206/416 headers. Reader-token, issue-expired, or content-missing errors require reopening the active issue after correcting the underlying Koha mapping.
 
 ## Koha-backed eBook content
 
-`PDF_STORAGE_MODE=local` remains the default rollback mode. With `PDF_STORAGE_MODE=koha`, the backend validates the Koha plugin metadata, maintains a metadata-only `Ebook` shadow row, and streams full/HEAD/range responses from Koha through the existing authenticated reader endpoint. OAuth tokens are backend-memory-only, refreshed before expiry, shared across range requests, and retried once after an upstream 401. The browser never receives Koha credentials or a direct Koha content URL.
+`PDF_STORAGE_MODE=koha` is required. Missing, `local`, misspelled, or unsupported values fail startup; there is no storage fallback. The backend validates Koha plugin metadata, maintains a metadata-only `Ebook` shadow row, and streams full/HEAD/range responses from Koha through the existing authenticated reader endpoint. OAuth tokens are backend-memory-only, refreshed before expiry, shared across range requests, and retried once after an upstream 401. The browser never receives Koha credentials or a direct Koha content URL.
 
-In Koha mode all portal PDF upload/file-status/storage-admin routes and the librarian inventory controls are unavailable. Librarians manage uploads, category, privacy, permanence, mapping, activation, replacement, and service-account authorization only in Koha. There is no automatic fallback between modes and Koha-mode delivery never reads `PdfStorageService`.
+Protected eBook content is stored and managed in Koha. Portal PDF upload, file-status, local storage administration, and filesystem streaming are not supported. Librarians manage uploads, category, privacy, permanence, mapping, activation, replacement, and service-account authorization in Koha. The portal enforces loans and reader authorization before proxying protected content through its same-origin endpoint.
 
-See `docs/KOHA_PORTAL_MANUAL_VALIDATION.md` and `docs/KOHA_PORTAL_ROLLBACK.md` before changing the mode.
+Legacy local-mode rows are suspended by migration and cannot grant reader access. They require a current valid Koha `EBOOK_PDF` mapping before the portal can reactivate them. No local file is converted or trusted automatically. See `docs/KOHA_ONLY_STORAGE_MIGRATION.md` and `docs/KOHA_PORTAL_MANUAL_VALIDATION.md`.
 
 ## Browser end-to-end tests
 
 Set `TEST_DATABASE_URL` to a separate database whose name clearly contains
 `test`. The E2E runner refuses missing, shared, or ambiguously named test
 databases, applies pending migrations, reseeds deterministic portal data, and
-forces simulated Koha plus isolated local PDF storage.
+forces simulated Koha metadata with deterministic PostgreSQL fixtures.
 
 Install the browser once with `npx playwright install chromium`, then run
 `npm run test:e2e` or `npm run test:e2e:headed`. The suite starts and stops its

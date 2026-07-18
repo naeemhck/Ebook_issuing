@@ -7,7 +7,7 @@ screenshots or reports.
 ## Preparation
 
 1. Run `npx prisma migrate status` and confirm the portal schema is current.
-2. Start the portal with `PDF_STORAGE_MODE=local` or `PDF_STORAGE_MODE=koha`.
+2. Start the portal with the required `PDF_STORAGE_MODE=koha` configuration.
 3. Sign in as a test patron and open `/my-ebooks`.
 4. In browser developer tools, keep the Network panel open and preserve the log.
 5. Confirm browser requests use only same-origin `/api/...` URLs and do not
@@ -76,14 +76,11 @@ Expected API results:
 6. Confirm normalized loan JSON contains no patron identifier, filesystem path,
    storage key, access token, bearer token, service secret, or raw Koha payload.
 
-## Storage-mode regression
+## Koha storage regression
 
-Run the active/read/return checks once in each supported mode:
-
-- `PDF_STORAGE_MODE=local`: the protected local PDF is streamed; Koha content
-  is not used as a fallback.
-- `PDF_STORAGE_MODE=koha`: metadata and content are obtained server-to-server;
-  no local second PDF copy is created and no direct Koha URL reaches the browser.
+Run the active/read/return checks with `PDF_STORAGE_MODE=koha`. Metadata and
+content must be obtained server-to-server; no local second PDF copy is created
+and no direct Koha URL reaches the browser.
 
 ## Responsive and accessibility check
 

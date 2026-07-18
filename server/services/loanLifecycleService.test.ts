@@ -24,12 +24,9 @@ function record(overrides: Partial<LoanRecord> = {}): LoanRecord {
     ebook: {
       id: "ebook-1",
       kohaBiblioId: 1,
-      source: "KOHA",
       titleCache: "Test title",
       authorCache: "Test author",
       status: EbookStatus.ACTIVE,
-      storageKey: "koha:1",
-      fileVersion: 1,
       downloadAllowed: false
     },
     ...overrides

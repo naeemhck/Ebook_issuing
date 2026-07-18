@@ -15,7 +15,7 @@ function loan(id: string, status: IssueStatus = IssueStatus.ACTIVE, overrides: P
     returnedAt: status === IssueStatus.RETURNED ? new Date("2026-07-15T12:00:00.000Z") : null,
     revokedAt: status === IssueStatus.REVOKED ? new Date("2026-07-15T12:00:00.000Z") : null,
     status,
-    ebook: { id: `ebook-${id}`, kohaBiblioId: 1, source: "KOHA", titleCache: id === "other" ? "Other Book" : `Database Systems ${id}`, authorCache: "Library Author", status: EbookStatus.ACTIVE, storageKey: "private/internal.pdf", fileVersion: 1, downloadAllowed: false },
+    ebook: { id: `ebook-${id}`, kohaBiblioId: 1, titleCache: id === "other" ? "Other Book" : `Database Systems ${id}`, authorCache: "Library Author", status: EbookStatus.ACTIVE, downloadAllowed: false },
     readingProgress: { lastOpenedAt: new Date("2026-07-16T10:00:00.000Z") },
     accessEvents: [{ id: `event-${id}`, eventType: AccessEventType.READER_OPENED, result: AccessResult.ALLOWED, reasonCode: null, createdAt: new Date("2026-07-16T10:00:00.000Z") }],
     readerSessions: [{ id: `session-${id}`, expiresAt: new Date("2026-07-16T13:00:00.000Z"), revokedAt: status === IssueStatus.REVOKED ? new Date("2026-07-15T12:00:00.000Z") : null, lastActivityAt: new Date("2026-07-16T10:00:00.000Z"), createdAt: new Date("2026-07-16T09:00:00.000Z") }],

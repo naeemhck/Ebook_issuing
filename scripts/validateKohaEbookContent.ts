@@ -9,7 +9,7 @@ async function bytes(body: ReadableStream<Uint8Array> | null) {
   return total;
 }
 
-const config = { ...loadConfig(), pdfStorageMode: "koha" as const };
+const config = loadConfig();
 const service = new KohaFileService(config, new KohaClient(config));
 const metadata = await service.getMetadata(1);
 console.log({ metadata: { biblioId: metadata.biblioId, uploadId: metadata.uploadId, category: metadata.category, public: metadata.public, permanent: metadata.permanent, active: metadata.active, mimeType: metadata.mimeType, fileSizeBytes: metadata.fileSizeBytes } });

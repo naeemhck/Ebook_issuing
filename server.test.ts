@@ -9,10 +9,8 @@ import { prisma } from "./server/db/prisma.js";
 const databaseTestsEnabled = !!process.env.TEST_DATABASE_URL && process.env.DATABASE_URL === process.env.TEST_DATABASE_URL;
 const file = path.join(process.cwd(), "data-store.json");
 const original = fs.readFileSync(file, "utf8");
-const integrationPdfRoot = path.join(process.cwd(), "storage", "server-test-ebooks");
-const integrationPdfTempRoot = path.join(process.cwd(), "storage", "server-test-temp");
 const fixtureCreator = "server-integration-test";
-const config: AppConfig = { nodeEnv: "test", port: 3000, kohaApiUrl: "http://koha.test/api/v1", kohaClientId: "", kohaClientSecret: "", useSimulatedKoha: true, sessionSecret: "test-secret-at-least-sixteen", sessionCookieName: "test_session", patronVerifyPath: "/public/patrons/{patronId}/holds", patronAuthTimeoutMs: 10000, adminVerifyPath: "/patrons?_per_page=1", trustProxy: false, databaseUrl: process.env.TEST_DATABASE_URL ?? "postgresql://invalid:invalid@127.0.0.1:1/test", databasePoolMax: 2, databaseSsl: false, sessionTableName: "portal_sessions", issueExpiryJobEnabled: false, issueExpiryJobIntervalMs: 60000, legacyDataFile: "./data-store.json", pdfStorageMode:"local",pdfStorageRoot:integrationPdfRoot,pdfTempRoot:integrationPdfTempRoot,kohaOauthTokenPath:"/oauth/token",kohaEbookMetadataPath:"/contrib/ebookcontent/ebooks/{biblioId}/metadata",kohaEbookContentPath:"/contrib/ebookcontent/ebooks/{biblioId}/content",kohaFileRequestTimeoutMs:30000,kohaAllowedUploadCategory:"EBOOK_PDF",kohaOauthRefreshSkewSeconds:60 };
+const config: AppConfig = { nodeEnv: "test", port: 3000, kohaApiUrl: "http://koha.test/api/v1", kohaClientId: "", kohaClientSecret: "", useSimulatedKoha: true, sessionSecret: "test-secret-at-least-sixteen", sessionCookieName: "test_session", patronVerifyPath: "/public/patrons/{patronId}/holds", patronAuthTimeoutMs: 10000, adminVerifyPath: "/patrons?_per_page=1", trustProxy: false, databaseUrl: process.env.TEST_DATABASE_URL ?? "postgresql://invalid:invalid@127.0.0.1:1/test", databasePoolMax: 2, databaseSsl: false, sessionTableName: "portal_sessions", issueExpiryJobEnabled: false, issueExpiryJobIntervalMs: 60000, legacyDataFile: "./data-store.json", kohaOauthTokenPath:"/oauth/token",kohaEbookMetadataPath:"/contrib/ebookcontent/ebooks/{biblioId}/metadata",kohaEbookContentPath:"/contrib/ebookcontent/ebooks/{biblioId}/content",kohaFileRequestTimeoutMs:30000,kohaAllowedUploadCategory:"EBOOK_PDF",kohaOauthRefreshSkewSeconds:60 };
 const emptyDb = () => ({ ebooks: [{ ebook_id: "eb-test", koha_biblio_id: "101", title: "Test", author: "Author", year: 2024, isbn: "x", pages: 10, file_ref: "missing.pdf", file_type: "PDF", download_allowed: false, access_policy: { issue_duration_days: 7, allowed_departments: ["All"] } }], ebook_issues: [], reading_history: [], download_logs: [], categories: [] });
 beforeEach(() => fs.writeFileSync(file, JSON.stringify(emptyDb()), "utf8"));
 const assertTestDatabase = () => {
@@ -23,7 +21,7 @@ const assertTestDatabase = () => {
 const cleanupDatabaseFixtures = async () => {
   if (!databaseTestsEnabled) return;
   assertTestDatabase();
-  const ebooks = await prisma.ebook.findMany({ where: { createdBy: fixtureCreator }, select: { id: true, accessPolicyId: true, storageKey: true } });
+  const ebooks = await prisma.ebook.findMany({ where: { createdBy: fixtureCreator }, select: { id: true, accessPolicyId: true } });
   const ebookIds = ebooks.map((ebook) => ebook.id);
   if (ebookIds.length) {
     const issues = await prisma.ebookIssue.findMany({ where: { ebookId: { in: ebookIds } }, select: { id: true } });
@@ -37,8 +35,6 @@ const cleanupDatabaseFixtures = async () => {
       prisma.accessPolicy.deleteMany({ where: { id: { in: ebooks.flatMap((ebook) => ebook.accessPolicyId ? [ebook.accessPolicyId] : []) } } }),
     ]);
   }
-  fs.rmSync(integrationPdfRoot, { recursive: true, force: true });
-  fs.rmSync(integrationPdfTempRoot, { recursive: true, force: true });
 };
 afterEach(cleanupDatabaseFixtures);
 afterAll(() => fs.writeFileSync(file, original, "utf8"));
@@ -46,21 +42,17 @@ const patron = async (app: any, cardnumber = "student123") => { const agent = re
 const librarian = async (app: any) => { const agent = request.agent(app); await agent.post("/api/auth/librarian/login").send({ username: "librarian", password: "password" }).expect(200); return agent; };
 const seedDatabaseEbook = async (fixture: string, kohaBiblioId: number) => {
   assertTestDatabase();
-  const pdf = Buffer.from("%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n%%EOF\n");
   const ebookId = `server-test-${fixture}`;
-  const storageKey = `${ebookId}.pdf`;
-  fs.mkdirSync(integrationPdfRoot, { recursive: true });
-  fs.writeFileSync(path.join(integrationPdfRoot, storageKey), pdf);
   const policy = await prisma.accessPolicy.create({ data: { name: `Server integration ${fixture}`, allowedDepartments: ["All"], loanDays: 7, maxActiveLoans: 10 } });
-  await prisma.ebook.create({ data: { id: ebookId, kohaBiblioId, source: "LOCAL", titleCache: `Integration ${fixture}`, authorCache: "Test Author", storageKey, originalFilename: `${fixture}.pdf`, fileSizeBytes: BigInt(pdf.length), fileUploadedAt: new Date(), fileVersion: 1, status: "ACTIVE", accessPolicyId: policy.id, createdBy: fixtureCreator } });
-  return { ebookId, storageKey };
+  await prisma.ebook.create({ data: { id: ebookId, kohaBiblioId, titleCache: `Integration ${fixture}`, authorCache: "Test Author", originalFilename: "simulated.pdf", fileSizeBytes: BigInt(1024), checksumSha256: "0".repeat(64), kohaUploadIdCache: kohaBiblioId, kohaVerifiedAt: new Date(), status: "ACTIVE", accessPolicyId: policy.id, createdBy: fixtureCreator } });
+  return { ebookId };
 };
 const createDatabaseRequest = async (app: any, agent: any, fixture: string, kohaBiblioId: number) => {
-  const { ebookId, storageKey } = await seedDatabaseEbook(fixture, kohaBiblioId);
+  const { ebookId } = await seedDatabaseEbook(fixture, kohaBiblioId);
   const requested = await agent.post("/api/ebook-requests").send({ ebook_id: ebookId });
   expect(requested.status, `Request fixture creation failed: ${JSON.stringify(requested.body)}`).toBe(201);
   expect(requested.body.request?.request_id, `Request fixture response was invalid: ${JSON.stringify(requested.body)}`).toEqual(expect.any(String));
-  return { ebookId, storageKey, request: requested.body.request };
+  return { ebookId, request: requested.body.request };
 };
 const createDatabaseIssue = async (app: any, agent: any, fixture: string, kohaBiblioId: number) => {
   const { ebookId, request } = await createDatabaseRequest(app, agent, fixture, kohaBiblioId);
@@ -97,17 +89,16 @@ describe("secure authentication", () => {
   it.skipIf(!databaseTestsEnabled)("lists only the authenticated patron's requests",async()=>{const app=await createApp(config);const owner=await patron(app);const {request:owned}=await createDatabaseRequest(app,owner,"owned-request",910006);const other=await patron(app,"student789");const response=await other.get("/api/ebook-requests").expect(200);expect(response.body.requests).not.toEqual(expect.arrayContaining([expect.objectContaining({request_id:owned.request_id})]));await other.get(`/api/ebook-requests/${owned.request_id}`).expect(404);});
   it.skipIf(!databaseTestsEnabled)("allows a librarian to list and reject a pending request without creating a loan",async()=>{const app=await createApp(config);const owner=await patron(app);const {ebookId,request:pending}=await createDatabaseRequest(app,owner,"reject",910007);const staff=await librarian(app);const list=await staff.get("/api/admin/ebook-requests?status=pending").expect(200);expect(list.body.requests).toEqual(expect.arrayContaining([expect.objectContaining({request_id:pending.request_id})]));const rejected=await staff.post(`/api/admin/ebook-requests/${pending.request_id}/reject`).send({reason:"Course access is not approved."}).expect(200);expect(rejected.body.request).toMatchObject({status:"rejected",rejection_reason:"Course access is not approved."});expect(await prisma.ebookIssue.count({where:{ebookId}})).toBe(0);await owner.post("/api/secure/request-token").send({issue_id:pending.request_id,ebook_id:ebookId}).expect(404);await staff.post(`/api/admin/ebook-requests/${pending.request_id}/approve`).expect(409);});
   it.skipIf(!databaseTestsEnabled)("creates exactly one loan for concurrent approval attempts",async()=>{const app=await createApp(config);const owner=await patron(app);const {ebookId,request:pending}=await createDatabaseRequest(app,owner,"concurrent",910008);const first=await librarian(app);const second=await librarian(app);const responses=await Promise.all([first.post(`/api/admin/ebook-requests/${pending.request_id}/approve`),second.post(`/api/admin/ebook-requests/${pending.request_id}/approve`)]);expect(responses.map(item=>item.status).sort()).toEqual([200,409]);expect(await prisma.ebookIssue.count({where:{ebookId}})).toBe(1);});
-  it.skipIf(!databaseTestsEnabled)("denies approval when the protected mapping becomes invalid",async()=>{const app=await createApp(config);const owner=await patron(app);const {ebookId,storageKey,request:pending}=await createDatabaseRequest(app,owner,"stale-mapping",910009);fs.rmSync(path.join(integrationPdfRoot,storageKey));await (await librarian(app)).post(`/api/admin/ebook-requests/${pending.request_id}/approve`).expect(409);expect(await prisma.ebookIssue.count({where:{ebookId}})).toBe(0);expect((await prisma.ebookAccessRequest.findUnique({where:{id:pending.request_id}}))?.status).toBe("PENDING");});
+  it.skipIf(!databaseTestsEnabled)("denies approval when the protected mapping becomes invalid",async()=>{const app=await createApp(config);const owner=await patron(app);const {ebookId,request:pending}=await createDatabaseRequest(app,owner,"stale-mapping",910009);await prisma.ebook.update({where:{id:ebookId},data:{kohaBiblioId:0,kohaUploadIdCache:null,kohaVerifiedAt:null,status:"SUSPENDED"}});await (await librarian(app)).post(`/api/admin/ebook-requests/${pending.request_id}/approve`).expect(409);expect(await prisma.ebookIssue.count({where:{ebookId}})).toBe(0);expect((await prisma.ebookAccessRequest.findUnique({where:{id:pending.request_id}}))?.status).toBe("PENDING");});
 });
 
-describe("storage mode isolation",()=>{
-  it("disables portal PDF upload in koha mode before multipart processing",async()=>{const app=await createApp({...config,pdfStorageMode:"koha"});const agent=await librarian(app);const response=await agent.post("/api/admin/ebooks/any/file").attach("file",Buffer.from("%PDF-test"),"test.pdf").expect(404);expect(response.body.error.code).toBe("PORTAL_PDF_ADMIN_DISABLED");});
-  it("keeps the local upload route enabled in local mode",async()=>{const app=await createApp({...config,pdfStorageMode:"local"});const agent=await librarian(app);const response=await agent.post("/api/admin/ebooks/missing/file").attach("file",Buffer.from("%PDF-test"),"test.pdf").expect(404);expect(response.body.error.code).toBe("EBOOK_NOT_FOUND");});
-  it("does not expose OAuth secrets through frontend assets or config status",async()=>{const secret="backend-secret-never-public";const app=await createApp({...config,kohaClientSecret:secret,pdfStorageMode:"koha"});const response=await (await librarian(app)).get("/api/admin/config/status").expect(200);expect(JSON.stringify(response.body)).not.toContain(secret);expect(response.body.pdfStorageMode).toBe("koha");});
+describe("Koha-only protected content",()=>{
+  it("has no portal PDF upload route or multipart processing",async()=>{const app=await createApp(config);const agent=await librarian(app);await agent.post("/api/admin/ebooks/any/file").set("Content-Type","multipart/form-data; boundary=invalid").send("not parsed").expect(404);});
+  it("does not expose OAuth secrets through frontend assets or config status",async()=>{const secret="backend-secret-never-public";const app=await createApp({...config,kohaClientSecret:secret});const response=await (await librarian(app)).get("/api/admin/config/status").expect(200);expect(JSON.stringify(response.body)).not.toContain(secret);expect(response.body).not.toHaveProperty("pdfStorageMode");});
 });
 
 describe("catalogue search",()=>{
-  it("denies unauthenticated catalogue search",async()=>{const app=await createApp({...config,pdfStorageMode:"koha"});await request(app).get("/api/catalog/search?q=koha&page=1&limit=12").expect(401);});
-  it("searches mapped Koha eBooks for an authenticated patron",async()=>{const app=await createApp({...config,pdfStorageMode:"koha"});const agent=await patron(app);const response=await agent.get("/api/catalog/search?q=Koha&page=1&limit=12").expect(200);expect(response.body).toMatchObject({query:"Koha",page:1,limit:12,total:3});expect(response.body.results).toHaveLength(3);expect(JSON.stringify(response.body)).not.toMatch(/oauth|access_token|client_secret|192\.168\./i);});
-  it("rejects short, control-character, and excessive-limit searches",async()=>{const app=await createApp({...config,pdfStorageMode:"koha"});const agent=await patron(app);await agent.get("/api/catalog/search?q=a").expect(400);await agent.get("/api/catalog/search?q=ab%0Acd").expect(400);await agent.get("/api/catalog/search?q=koha&limit=26").expect(400);});
+  it("denies unauthenticated catalogue search",async()=>{const app=await createApp(config);await request(app).get("/api/catalog/search?q=koha&page=1&limit=12").expect(401);});
+  it("searches mapped Koha eBooks for an authenticated patron",async()=>{const app=await createApp(config);const agent=await patron(app);const response=await agent.get("/api/catalog/search?q=Koha&page=1&limit=12").expect(200);expect(response.body).toMatchObject({query:"Koha",page:1,limit:12,total:3});expect(response.body.results).toHaveLength(3);expect(JSON.stringify(response.body)).not.toMatch(/oauth|access_token|client_secret|192\.168\./i);});
+  it("rejects short, control-character, and excessive-limit searches",async()=>{const app=await createApp(config);const agent=await patron(app);await agent.get("/api/catalog/search?q=a").expect(400);await agent.get("/api/catalog/search?q=ab%0Acd").expect(400);await agent.get("/api/catalog/search?q=koha&limit=26").expect(400);});
 });

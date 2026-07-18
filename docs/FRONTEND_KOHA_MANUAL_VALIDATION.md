@@ -51,7 +51,7 @@ Record browser name/version, exact portal URL, statuses/headers, screenshots of 
 
 ## Session-restoration regression checks
 
-Run these in both `PDF_STORAGE_MODE=koha` and `PDF_STORAGE_MODE=local`; the outcome must be identical:
+Run these with the required `PDF_STORAGE_MODE=koha` configuration:
 
 1. Start signed out under the development build with React Strict Mode enabled. Confirm cleanup cancellation does not render a session failure and exactly one settled restoration determines the UI.
 2. Sign in with the approved test patron, reload, and confirm the authenticated session restores without another login.

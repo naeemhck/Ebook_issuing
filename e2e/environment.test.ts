@@ -7,11 +7,11 @@ const base = {
 };
 
 describe("E2E database safety", () => {
-  it("forces the isolated test database, simulated Koha, and local storage", () => {
+  it("forces the isolated test database, simulated Koha, and Koha-only storage", () => {
     expect(createE2eEnvironment(base)).toMatchObject({
       DATABASE_URL: base.TEST_DATABASE_URL,
       KOHA_USE_SIMULATED: "true",
-      PDF_STORAGE_MODE: "local",
+      PDF_STORAGE_MODE: "koha",
       NODE_ENV: "test"
     });
   });

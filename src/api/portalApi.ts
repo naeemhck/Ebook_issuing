@@ -118,10 +118,8 @@ async function restoreSession(signal?:AbortSignal):Promise<SessionState>{
 
 export const portalApi={
   session:restoreSession,
-  capabilities:(signal?:AbortSignal)=>requestJson<{catalogMode:"local"|"koha"}>("/api/capabilities",{signal}),
   patronLogin:(cardnumber:string,password:string,signal?:AbortSignal)=>requestJson<{authenticated:true;user:KohaPatron}>("/api/auth/patron/login",{method:"POST",body:JSON.stringify({cardnumber,password}),signal}),
   logout:()=>requestJson<null>("/api/auth/logout",{method:"POST"}),
-  ebooks:(signal?:AbortSignal)=>requestJson<Ebook[]>("/api/ebooks",{signal}),
   searchCatalog:(query:string,page=1,limit=12,signal?:AbortSignal)=>requestJson<CatalogSearchResponse>(`/api/catalog/search?q=${encodeURIComponent(query)}&page=${encodeURIComponent(String(page))}&limit=${encodeURIComponent(String(limit))}`,{signal}),
   resolveBiblio:(biblioId:number,signal?:AbortSignal)=>requestJson<{ebook:Ebook}>(`/api/ebooks/access?biblioId=${encodeURIComponent(String(biblioId))}`,{signal}),
   activeIssue:(ebookId:string,signal?:AbortSignal)=>requestJson<ActiveIssueResult>(`/api/issues/check-active?ebook_id=${encodeURIComponent(ebookId)}`,{signal}),

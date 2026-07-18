@@ -42,7 +42,7 @@ export class KohaFileService {
 
   async getMetadata(biblioId: number): Promise<KohaEbookMetadata> {
     this.validateBiblioId(biblioId);
-    if (this.config.useSimulatedKoha) return { biblioId, title: `Koha Bibliographic Record #${biblioId}`, uploadId: biblioId, originalFilename: "simulated.pdf", mimeType: "application/pdf", fileSizeBytes: 1024, sha256: "0".repeat(64), category: this.config.kohaAllowedUploadCategory, public: false, permanent: true, active: true };
+    if (this.config.useSimulatedKoha) {const titles:Record<number,string>={101:"Progress Book",102:"Unread Book",103:"Expired Book",104:"Returned Book",105:"Other Patron Book"};return { biblioId, title: titles[biblioId]??`Koha Bibliographic Record #${biblioId}`, uploadId: biblioId, originalFilename: "simulated.pdf", mimeType: "application/pdf", fileSizeBytes: 1024, sha256: "0".repeat(64), category: this.config.kohaAllowedUploadCategory, public: false, permanent: true, active: true };}
     const response = await this.request(this.path(this.config.kohaEbookMetadataPath, biblioId), { headers: { Accept: "application/json" } });
     if (response.status === 404) throw new KohaError("KOHA_ENDPOINT_NOT_FOUND", "eBook content is unavailable.", 404);
     if (response.status === 409) throw new KohaError("KOHA_MAPPING_UNAVAILABLE", "The eBook mapping is unavailable.", 409);

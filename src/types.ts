@@ -1,7 +1,3 @@
-export interface KohaConfig {
-  pdfStorageMode: "local" | "koha";
-}
-
 export interface Ebook {
   ebook_id: string;
   koha_biblio_id: string;

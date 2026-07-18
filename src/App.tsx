@@ -12,7 +12,6 @@ import {
   AlertTriangle, 
   Search, 
   Plus, 
-  Trash2, 
   Clock, 
   RotateCcw, 
   CheckCircle, 
@@ -22,13 +21,12 @@ import {
   User, 
   HelpCircle, 
   ArrowRight,
-  Upload,
   RefreshCw,
   LogOut,
   ChevronLeft,
   ChevronRight
 } from "lucide-react";
-import { Ebook, EbookAccessRequest, EbookIssue, ReadingHistory, DownloadLog, KohaPatron, KohaConfig, CatalogSearchResult, MyEbookLoan } from "./types";
+import { Ebook, EbookAccessRequest, EbookIssue, ReadingHistory, DownloadLog, KohaPatron, CatalogSearchResult, MyEbookLoan } from "./types";
 import { MyEbooks } from "./components/MyEbooks";
 import { StudentDashboard } from "./components/StudentDashboard";
 import { ApiError, catalogSearchMessage, diagnosticReason, isAbortError, loanListMessage, loginMessage, patronSessionIsInvalid, patronSessionIsValid, portalApi, readerSessionMessage, readOpacDestination, safeInternalDestination, safeMessage } from "./api/portalApi";
@@ -83,21 +81,6 @@ export default function App() {
   const [issues, setIssues] = useState<EbookIssue[]>([]);
   const [readingHistory, setReadingHistory] = useState<ReadingHistory[]>([]);
   const [downloadLogs, setDownloadLogs] = useState<DownloadLog[]>([]);
-  const [kohaConfig, setKohaConfig] = useState<KohaConfig>({
-    pdfStorageMode: "local"
-  });
-  const [configLoaded,setConfigLoaded]=useState(false);
-
-  // State for Catalog / New eBook Registration
-  const [registerBiblioId, setRegisterBiblioId] = useState("");
-  const [isLoadingKohaBiblio, setIsLoadingKohaBiblio] = useState(false);
-  const [tempBiblioData, setTempBiblioData] = useState<any | null>(null);
-  const [newEbookPolicyDays, setNewEbookPolicyDays] = useState(7);
-  const [newEbookAllowedDepts, setNewEbookAllowedDepts] = useState<string[]>(["All"]);
-  const [newEbookDownloadAllowed, setNewEbookDownloadAllowed] = useState(false);
-  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
-  const [uploadedFileName, setUploadedFileName] = useState<string>("");
-  const [registerStatusMsg, setRegisterStatusMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   // Koha Configuration form state
   const [configSimulated, setConfigSimulated] = useState(true);
@@ -105,7 +88,6 @@ export default function App() {
 
   // OPAC Simulator State
   const [opacSearchQuery, setOpacSearchQuery] = useState("");
-  const [catalogMode,setCatalogMode]=useState<"unknown"|"local"|"koha">("unknown");
   const [catalogSearchResults,setCatalogSearchResults]=useState<CatalogSearchResult[]>([]);
   const [catalogSearchState,setCatalogSearchState]=useState<"initial"|"searching"|"results"|"empty"|"error">("initial");
   const [catalogSearchError,setCatalogSearchError]=useState("");
@@ -159,9 +141,9 @@ export default function App() {
   useEffect(() => {
     if (!authChecked || (!currentPatron && !adminAuthenticated)) return;
     if(currentPatron)void loadCatalogMode();
-    if (adminAuthenticated) { fetchEbooks(); fetchIssues(); fetchReports(); fetchConfig(); }
+    if (adminAuthenticated) { fetchIssues(); fetchReports(); }
   }, [authChecked, currentPatron, adminAuthenticated]);
-  useEffect(()=>{if(configLoaded&&kohaConfig.pdfStorageMode==="koha"&&activeTab==="catalog"&&portalMode==="admin")setActiveTab("dashboard");},[configLoaded,kohaConfig.pdfStorageMode,activeTab,portalMode]);
+  useEffect(()=>{if(activeTab==="catalog"&&portalMode==="admin")setActiveTab("dashboard");},[activeTab,portalMode]);
   useEffect(()=>{const onPopState=()=>{const tab=window.location.pathname==="/admin/ebooks"?"admin-ebooks":studentTabFromLocation();setActiveTab(tab);setRouteRevision(value=>value+1);if(window.location.pathname!=="/ebooks/access"){setSelectedOpacBook(null);setSelectedCatalogResult(null);setPatronActiveLoan(null);}};window.addEventListener("popstate",onPopState);return()=>window.removeEventListener("popstate",onPopState);},[]);
   useEffect(()=>{if(currentPatron&&(activeTab==="dashboard"||activeTab==="loans"))void fetchMyLoans();},[currentPatron,activeTab]);
 
@@ -196,24 +178,11 @@ export default function App() {
     }, 4000);
   };
 
-  const fetchEbooks = async () => {
-    setContentServiceStatus("checking");
-    setContentServiceError("");
-    try {
-      setEbooks(await portalApi.ebooks());
-      setContentServiceStatus("available");
-    } catch (err) {
-      if(err instanceof ApiError&&err.status===401){setCurrentPatron(null);setContentServiceStatus("unknown");return;}
-      setContentServiceStatus("unavailable");
-      setContentServiceError(safeMessage(err,"The eBook catalogue is temporarily unavailable."));
-    }
-  };
-
   async function fetchMyLoans(){if(!currentPatron)return;setMyLoansLoading(true);setMyLoansError("");try{const response=await portalApi.myLoans();setMyLoans(response.loans);}catch(error){if(error instanceof ApiError&&error.status===401){const session=await portalApi.session().catch(()=>undefined);if(patronSessionIsValid(session)){setCurrentPatron(session.user);setMyLoansError("Your eBook loans could not be loaded. Please try again.");return;}if(!patronSessionIsInvalid(session)){setMyLoansError("Your eBook loans could not be loaded because the session could not be verified. Please try again.");return;}setCurrentPatron(null);setActiveTab("catalog");setLoginError("Your session has expired. Please sign in again.");return;}setMyLoansError(loanListMessage(error));}finally{setMyLoansLoading(false);}}
   const navigateStudent=(tab:"dashboard"|"catalog"|"loans")=>{setActiveTab(tab);const target=tab==="dashboard"?"/dashboard":tab==="loans"?"/my-ebooks":"/catalogue";if(tab!=="catalog"){setSelectedOpacBook(null);setSelectedCatalogResult(null);}if(window.location.pathname!==target||window.location.search)window.history.pushState(null,"",target);};
   const navigateAdmin=(tab:string)=>{setActiveTab(tab);const target=tab==="admin-ebooks"?"/admin/ebooks":"/";if(window.location.pathname!==target||window.location.search)window.history.pushState(null,"",target);};
 
-  const loadCatalogMode=async()=>{try{const capability=await portalApi.capabilities();setCatalogMode(capability.catalogMode);if(capability.catalogMode==="local")await fetchEbooks();else{setEbooks([]);setContentServiceStatus("available");}}catch(error){if(error instanceof ApiError&&error.status===401){setCurrentPatron(null);return;}setContentServiceStatus("unavailable");setContentServiceError("The eBook catalogue is temporarily unavailable. Please try again.");}};
+  const loadCatalogMode=async()=>{setEbooks([]);setContentServiceStatus("available");};
 
   const performCatalogSearch=async(rawQuery:string)=>{const query=rawQuery.trim();if(query.length<2){setCatalogSearchResults([]);setCatalogSearchState("initial");setCatalogSearchError("");return;}catalogSearchController.current?.abort();const controller=new AbortController();catalogSearchController.current=controller;const sequence=++catalogSearchSequence.current;setCatalogSearchState("searching");setCatalogSearchError("");try{const response=await portalApi.searchCatalog(query,1,12,controller.signal);if(sequence!==catalogSearchSequence.current)return;setCatalogSearchResults(response.results);setCatalogSearchState(response.results.length?"results":"empty");}catch(error){if(isAbortError(error)||sequence!==catalogSearchSequence.current)return;if(error instanceof ApiError&&error.status===401){setCurrentPatron(null);setLoginError("Your session has expired. Please sign in again.");setCatalogSearchState("initial");return;}setCatalogSearchResults([]);setCatalogSearchError(catalogSearchMessage(error));setCatalogSearchState("error");}};
 
@@ -253,17 +222,6 @@ export default function App() {
       if (dRes.ok) setDownloadLogs(await dRes.json());
     } catch (err) {
       console.error("Error fetching reports:", err);
-    }
-  };
-
-  const fetchConfig = async () => {
-    try {
-      const data = await portalApi.capabilities();
-      setKohaConfig({pdfStorageMode:data.catalogMode});
-      setConfigSimulated(false);
-      setConfigLoaded(true);
-    } catch (err) {
-      setConfigLoaded(false);
     }
   };
 
@@ -412,126 +370,10 @@ export default function App() {
     } catch { /* Progress failures must not interrupt PDF rendering. */ }
   };
 
-  // Search Koha API for Biblionumber to register in Portal
-  const searchKohaBiblio = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!registerBiblioId) return;
-    setIsLoadingKohaBiblio(true);
-    setRegisterStatusMsg(null);
-    setTempBiblioData(null);
-    try {
-      const res = await fetch(`/api/koha/biblios/${encodeURIComponent(registerBiblioId)}`);
-      if (res.ok) {
-        const data = await res.json();
-        setTempBiblioData(data);
-        triggerNotification(`Found record in Koha: "${data.title}"`);
-      } else {
-        setRegisterStatusMsg({ type: "error", text: "Biblio ID not found in Koha catalog search" });
-      }
-    } catch (err) {
-      setRegisterStatusMsg({ type: "error", text: "Could not connect to Koha REST API" });
-    } finally {
-      setIsLoadingKohaBiblio(false);
-    }
-  };
-
-  // Keep only the selected File reference; multipart upload streams it to the server.
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    if (file.type !== "application/pdf" && !file.name.endsWith(".pdf")) {
-      triggerNotification("Only PDF documents are supported for single protected storage.", "error");
-      return;
-    }
-
-    setUploadedFile(file);
-    setUploadedFileName(file.name);
-    triggerNotification(`Selected "${file.name}" (${(file.size/1024/1024).toFixed(2)} MiB).`);
-  };
-
-  // Register Ebook in Issuing Portal
-  const handleRegisterEbook = async () => {
-    if (!tempBiblioData) return;
-    try {
-      const res = await fetch("/api/ebooks", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({
-          koha_biblio_id: tempBiblioData.biblionumber,
-          title: tempBiblioData.title,
-          author: tempBiblioData.author,
-          year: tempBiblioData.publicationyear,
-          isbn: tempBiblioData.isbn,
-          pages: tempBiblioData.pages || 120,
-          download_allowed: newEbookDownloadAllowed,
-          access_policy: {
-            issue_duration_days: newEbookPolicyDays,
-            allowed_departments: newEbookAllowedDepts
-          },
-        })
-      });
-      const data = await res.json();
-      if (res.ok) {
-        setRegisterStatusMsg({ type: "success", text: "eBook registered in issuing portal & referenced successfully!" });
-        triggerNotification("eBook registered in issuing portal");
-        // Clear state
-        setRegisterBiblioId("");
-        setTempBiblioData(null);
-        if(uploadedFile){const formData=new FormData();formData.append("file",uploadedFile);const uploadResponse=await fetch(`/api/admin/ebooks/${data.ebook.ebook_id}/file`,{method:"POST",credentials:"include",body:formData});if(!uploadResponse.ok){const uploadError=await safeResponseJson(uploadResponse);throw new Error(uploadError?.error?.message||"eBook registered, but PDF upload failed.");}}
-        setUploadedFile(null);
-        setUploadedFileName("");
-        fetchEbooks();
-      } else {
-        setRegisterStatusMsg({ type: "error", text: data.error || "Registration failed" });
-      }
-    } catch (err) {
-      setRegisterStatusMsg({ type: "error", text: "Failed to connect to portal inventory server." });
-    }
-  };
-
-  // Deregister eBook
-  const handleDeregisterEbook = async (ebookId: string) => {
-    if (!window.confirm("Are you sure you want to deregister this eBook? This will purge all associated files from secure storage.")) return;
-    try {
-      const res = await fetch(`/api/ebooks/${ebookId}`, {
-        method: "DELETE", credentials: "include"
-      });
-      if (res.ok) {
-        triggerNotification("eBook deregistered successfully!");
-        fetchEbooks();
-      } else {
-        triggerNotification("Failed to deregister eBook", "error");
-      }
-    } catch (err) {
-      console.error("Deregistering book error:", err);
-    }
-  };
-
-  // Simulated department tags for policies
-  const departmentsList = ["Computer Science", "Software Engineering", "Electrical Engineering", "Mechanical Engineering", "Business", "Humanities", "All"];
-
-  // Toggle department in policy configuration
-  const handleToggleDept = (dept: string) => {
-    if (dept === "All") {
-      setNewEbookAllowedDepts(["All"]);
-    } else {
-      let filtered = newEbookAllowedDepts.filter(d => d !== "All");
-      if (filtered.includes(dept)) {
-        filtered = filtered.filter(d => d !== dept);
-        if (filtered.length === 0) filtered = ["All"];
-      } else {
-        filtered.push(dept);
-      }
-      setNewEbookAllowedDepts(filtered);
-    }
-  };
-
   // Quick select helper in OPAC/Student catalog
   const handleOpacSelectBook = (book: Ebook) => {
     const biblioId=Number(book.koha_biblio_id);const result=catalogSearchResults.find(item=>item.kohaBiblioId===biblioId)??null;setSelectedCatalogResult(result);window.history.pushState(null,"",`/ebooks/access?biblioId=${encodeURIComponent(String(biblioId))}`);
-    if(book.ebook_id.startsWith("catalog-search:")){if(catalogMode==="local"){const existing=ebooks.find(item=>Number(item.koha_biblio_id)===biblioId);if(existing){setSelectedOpacBook({...existing,publisher:result?.publisher??existing.publisher});setLoanStatusMsg(null);void checkActiveLoan(existing.ebook_id);}return;}setOpacState("resolving");setOpacError("");void portalApi.resolveBiblio(biblioId).then(async({ebook})=>{const enriched={...ebook,publisher:result?.publisher??ebook.publisher};setEbooks(current=>[enriched,...current.filter(item=>item.ebook_id!==ebook.ebook_id)]);setSelectedOpacBook(enriched);setOpacState("available");await checkActiveLoan(ebook.ebook_id);}).catch(error=>{setOpacState("unavailable");setOpacError(safeMessage(error,"This eBook could not be resolved."));});return;}
+    if(book.ebook_id.startsWith("catalog-search:")){setOpacState("resolving");setOpacError("");void portalApi.resolveBiblio(biblioId).then(async({ebook})=>{const enriched={...ebook,publisher:result?.publisher??ebook.publisher};setEbooks(current=>[enriched,...current.filter(item=>item.ebook_id!==ebook.ebook_id)]);setSelectedOpacBook(enriched);setOpacState("available");await checkActiveLoan(ebook.ebook_id);}).catch(error=>{setOpacState("unavailable");setOpacError(safeMessage(error,"This eBook could not be resolved."));});return;}
     setSelectedOpacBook(book);
     setLoanStatusMsg(null);
     if (currentPatron) {
@@ -539,7 +381,7 @@ export default function App() {
     }
   };
 
-  const visibleCatalogBooks:Ebook[]=opacSearchQuery.trim().length>=2?catalogSearchResults.map(result=>({ebook_id:`catalog-search:${result.kohaBiblioId}`,koha_biblio_id:String(result.kohaBiblioId),title:result.title,author:result.author??"Unknown author",year:Number(result.publicationYear)||0,isbn:result.isbn??"N/A",publisher:result.publisher,pages:0,file_ref:"protected",file_type:"PDF",fileAvailable:result.available,download_allowed:false,access_policy:{issue_duration_days:7,allowed_departments:["All"]}})):catalogMode==="local"?ebooks:[];
+  const visibleCatalogBooks:Ebook[]=opacSearchQuery.trim().length>=2?catalogSearchResults.map(result=>({ebook_id:`catalog-search:${result.kohaBiblioId}`,koha_biblio_id:String(result.kohaBiblioId),title:result.title,author:result.author??"Unknown author",year:Number(result.publicationYear)||0,isbn:result.isbn??"N/A",publisher:result.publisher,pages:0,file_ref:"protected",file_type:"PDF",fileAvailable:result.available,download_allowed:false,access_policy:{issue_duration_days:7,allowed_departments:["All"]}})):[];
 
   // =========================================================
   // RENDER
@@ -616,7 +458,7 @@ export default function App() {
                 {/* Student Card */}
                 <button
                   id="btn-goto-student"
-                  onClick={() => { setPortalMode("student"); fetchEbooks(); }}
+                  onClick={() => { setPortalMode("student"); }}
                   className="group bg-white text-[#121212] p-10 text-left border-4 border-black hover:bg-amber-50 transition-all duration-200 hover:scale-[1.02]"
                 >
                   <div className="mb-8">
@@ -736,7 +578,7 @@ export default function App() {
                     <div className="flex items-center gap-2 mt-3">
                       <span className="w-2.5 h-2.5 rounded-full bg-green-500 animate-pulse"></span>
                       <span className="text-[10px] font-mono uppercase text-white/50">
-                        {kohaConfig.pdfStorageMode === "koha" ? "Koha-backed" : "Portal storage"}
+                        Protected content
                       </span>
                     </div>
                   </div>
@@ -744,7 +586,6 @@ export default function App() {
                   <nav className="space-y-1">
                     {([
                       { id: "dashboard", label: "Dashboard", Icon: TrendingUp },
-                      ...(configLoaded&&kohaConfig.pdfStorageMode === "local" ? [{ id: "catalog", label: "eBook Inventory", Icon: Book }] : []),
                       { id: "admin-ebooks", label: "eBook Administration", Icon: ShieldCheck },
                       { id: "ebook-requests", label: "eBook Requests", Icon: CheckCircle },
                       { id: "circulation", label: "Circulation Logs", Icon: RefreshCw },
@@ -864,7 +705,7 @@ export default function App() {
                               </div>
                               <div className="flex justify-between pb-2 border-b border-black/5">
                                 <span className="text-black/50 uppercase">Mode</span>
-                                <span className="font-bold text-amber-600">{kohaConfig.pdfStorageMode === "koha" ? "Koha-backed" : "Portal storage"}</span>
+                                <span className="font-bold text-amber-600">Managed protected content</span>
                               </div>
                               <div className="flex justify-between">
                                 <span className="text-black/50 uppercase">Staff ID</span>
@@ -878,9 +719,6 @@ export default function App() {
 
                           <div className="bg-white border-2 border-black/10 p-5 space-y-2">
                             <div className="text-xs font-mono uppercase tracking-widest text-black/40 mb-2">Quick Actions</div>
-                            {configLoaded&&kohaConfig.pdfStorageMode === "local" && <button onClick={() => setActiveTab("catalog")} className="w-full text-left text-sm font-serif font-bold hover:text-amber-700 flex items-center gap-2 py-1">
-                              <Plus className="w-4 h-4" /> Register New eBook
-                            </button>}
                             <button onClick={() => setActiveTab("reports")} className="w-full text-left text-sm font-serif font-bold hover:text-amber-700 flex items-center gap-2 py-1">
                               <FileText className="w-4 h-4" /> View Audit Logs
                             </button>
@@ -890,152 +728,10 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* EBOOK INVENTORY TAB */}
-                  {activeTab === "catalog" && configLoaded&&kohaConfig.pdfStorageMode === "local" && (
-                    <div id="catalog-tab" className="space-y-10">
-                      <div className="flex flex-col md:flex-row md:items-center justify-between border-b-2 border-black pb-4 gap-4">
-                        <div>
-                          <h2 className="text-4xl font-serif font-black tracking-tight">eBook Protected Inventory</h2>
-                          <p className="text-xs font-mono text-black/50 mt-1 uppercase">Register books from Koha catalog and configure lending policies</p>
-                        </div>
-                        <div className="text-xs font-mono text-black/60 bg-white border border-black/15 px-3 py-1.5 uppercase font-bold">
-                          Vault Size: {ebooks.length} files
-                        </div>
-                      </div>
+                  {/*
 
-                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-10">
-                        <div className="space-y-6">
-                          <h3 className="font-serif font-black text-2xl tracking-tight">Register & Upload</h3>
-                          <div className="bg-white border-2 border-[#121212] p-6 space-y-6">
-                            <p className="text-xs text-black/60 font-mono leading-relaxed">
-                              Enter a <strong>Koha Biblio ID</strong> to fetch the MARC metadata and register the eBook in the digital vault.
-                            </p>
-                            <form onSubmit={searchKohaBiblio} className="space-y-3">
-                              <label className="block text-xs font-mono font-bold uppercase tracking-wider">Koha Biblio Number</label>
-                              <div className="flex gap-2">
-                                <input
-                                  type="text"
-                                  value={registerBiblioId}
-                                  onChange={(e) => setRegisterBiblioId(e.target.value)}
-                                  placeholder="e.g. 1, 2, 3"
-                                  className="flex-1 bg-white border border-black p-2.5 text-sm font-mono focus:outline-none focus:ring-1 focus:ring-black"
-                                />
-                                <button type="submit" disabled={isLoadingKohaBiblio} className="bg-black text-white hover:bg-black/85 px-4 font-mono text-xs uppercase font-bold tracking-wider">
-                                  {isLoadingKohaBiblio ? "Searching..." : "Fetch"}
-                                </button>
-                              </div>
-                            </form>
-
-                            {tempBiblioData && (
-                              <div className="bg-amber-50 border-2 border-[#121212] p-4 space-y-4">
-                                <div className="text-xs font-mono uppercase tracking-widest text-amber-900 font-bold">Koha Record Found</div>
-                                <div className="space-y-1 text-xs font-mono text-amber-950">
-                                  <div><strong>TITLE:</strong> {tempBiblioData.title}</div>
-                                  <div><strong>AUTHOR:</strong> {tempBiblioData.author}</div>
-                                  <div><strong>ISBN:</strong> {tempBiblioData.isbn}</div>
-                                  <div><strong>PAGES:</strong> {tempBiblioData.pages}</div>
-                                </div>
-
-                                <div className="border-t border-amber-200 pt-4 space-y-4">
-                                  <div>
-                                    <label className="block text-xs font-mono font-bold uppercase tracking-wider mb-1.5">Lending Duration (Days)</label>
-                                    <input type="number" min="1" max="30" value={newEbookPolicyDays} onChange={(e) => setNewEbookPolicyDays(parseInt(e.target.value) || 7)} className="w-full bg-white border border-black p-2 text-xs font-mono" />
-                                  </div>
-                                  <div>
-                                    <label className="block text-xs font-mono font-bold uppercase tracking-wider mb-2">Allowed Departments</label>
-                                    <div className="flex flex-wrap gap-1.5">
-                                      {departmentsList.map((dept) => (
-                                        <button key={dept} type="button" onClick={() => handleToggleDept(dept)} className={`px-2 py-1 text-[10px] font-mono border transition-colors ${
-                                          newEbookAllowedDepts.includes(dept) ? "bg-black text-white border-black" : "bg-white text-black/60 border-black/10 hover:border-black"
-                                        }`}>{dept}</button>
-                                      ))}
-                                    </div>
-                                  </div>
-                                  <div className="flex items-center gap-3 bg-white p-3 border border-black/10">
-                                    <input type="checkbox" id="download_allowed" checked={newEbookDownloadAllowed} onChange={(e) => setNewEbookDownloadAllowed(e.target.checked)} className="w-4 h-4" />
-                                    <label htmlFor="download_allowed" className="text-xs font-mono font-bold cursor-pointer">Allow secure local PDF download</label>
-                                  </div>
-                                  <div>
-                                    <label className="block text-xs font-mono font-bold uppercase tracking-wider mb-2">Upload Protected PDF</label>
-                                    <div className="border border-dashed border-black/30 p-4 text-center hover:bg-white transition-colors relative cursor-pointer">
-                                      <input type="file" accept=".pdf" onChange={handleFileUpload} className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" />
-                                      <Upload className="w-6 h-6 mx-auto mb-1.5 text-black/40" />
-                                      <p className="text-[10px] font-mono uppercase font-bold text-black/70">
-                                        {uploadedFileName ? `Attached: ${uploadedFileName}` : "Drag PDF or Click to Select"}
-                                      </p>
-                                    </div>
-                                  </div>
-                                  <button type="button" onClick={handleRegisterEbook} className="w-full py-3 bg-[#121212] text-[#F9F7F2] hover:bg-black font-serif font-black text-lg tracking-tight">
-                                    Add to Digital Vault
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-
-                            {registerStatusMsg && (
-                              <div className={`p-4 text-xs font-mono font-bold ${
-                                registerStatusMsg.type === "success" ? "bg-green-100 text-green-900 border border-green-300" : "bg-red-100 text-red-900 border border-red-300"
-                              }`}>{registerStatusMsg.text}</div>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="lg:col-span-2 space-y-6">
-                          <h3 className="font-serif font-black text-2xl tracking-tight">Registered eBooks</h3>
-                          <div className="bg-white border-2 border-black/15 overflow-hidden">
-                            {ebooks.length === 0 ? (
-                              <div className="p-12 text-center text-black/40">
-                                <Book className="w-12 h-12 mx-auto mb-4 text-black/20" />
-                                <p className="font-serif font-black text-xl">No eBooks Registered Yet</p>
-                                <p className="text-xs font-mono mt-1">Register books from the Koha catalog using the form on the left.</p>
-                              </div>
-                            ) : (
-                              <div className="divide-y divide-black/10">
-                                {ebooks.map((ebook) => (
-                                  <div key={ebook.ebook_id} className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-[#F9F7F2]/40">
-                                    <div className="space-y-1">
-                                      <div className="flex items-center gap-2">
-                                        <span className="font-mono text-xs bg-black text-white px-1.5 py-0.5 font-bold uppercase">Biblio #{ebook.koha_biblio_id}</span>
-                                        <span className="font-mono text-xs text-black/40">ID: {ebook.ebook_id}</span>
-                                      </div>
-                                      <h4 className="font-serif font-black text-lg leading-snug">{ebook.title}</h4>
                                       <p className="text-xs text-black/60 font-mono">By {ebook.author} ({ebook.year}) · {ebook.pages} pages</p>
-                                      <div 
-                                        className="mt-2 p-2 bg-[#F9F7F2] border border-black/10 rounded font-mono text-[10px] text-black/70 select-all cursor-pointer" 
-                                        title="Click to select and copy for Koha MARC 856 tag"
-                                        onClick={(e) => {
-                                          const range = document.createRange();
-                                          range.selectNodeContents(e.currentTarget);
-                                          const sel = window.getSelection();
-                                          if (sel) {
-                                            sel.removeAllRanges();
-                                            sel.addRange(range);
-                                          }
-                                        }}
-                                      >
-                                        <strong className="text-amber-700">Koha MARC 856$u:</strong> {`${window.location.origin}/?biblio_id=${ebook.koha_biblio_id}`}
-                                      </div>
-                                    </div>
-                                    <div className="flex flex-col md:items-end gap-2 shrink-0">
-                                      <div className="text-xs font-mono space-y-0.5 text-right">
-                                        <p>LEND: <span className="font-bold">{ebook.access_policy.issue_duration_days} days</span></p>
-                                        <p>DEPTS: <span className="font-bold">{ebook.access_policy.allowed_departments.join(", ")}</span></p>
-                                        <p>DOWNLOADS: <span className={`font-bold ${ebook.download_allowed ? "text-green-700" : "text-red-700"}`}>{ebook.download_allowed ? "Allowed" : "Blocked"}</span></p>
-                                      </div>
-                                      <button onClick={() => handleDeregisterEbook(ebook.ebook_id)} className="border border-red-200 text-red-600 hover:bg-red-50 p-1.5" title="Deregister">
-                                        <Trash2 className="w-4 h-4" />
-                                      </button>
-                                    </div>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
+                  */}
                   {activeTab === "admin-ebooks" && (
                     <Suspense fallback={<div role="status" className="cui-state-card">Loading eBook administration...</div>}><AdminEbookDashboard onSessionExpired={handleAdminSessionExpired} /></Suspense>
                   )}
@@ -1409,10 +1105,10 @@ export default function App() {
                   {currentPatron && contentServiceStatus === "unavailable" && (
                     <div role="alert" className="m-4 rounded border border-amber-300 bg-amber-50 p-4 text-amber-950">
                       <p className="text-sm font-semibold">{contentServiceError}</p>
-                      <button type="button" onClick={()=>void fetchEbooks()} className="mt-3 text-sm font-bold underline">Retry catalogue</button>
+                      <button type="button" onClick={()=>void performCatalogSearch(opacSearchQuery)} className="mt-3 text-sm font-bold underline">Retry catalogue</button>
                     </div>
                   )}
-                  {currentPatron&&catalogSearchState==="initial"&&catalogMode==="koha"&&<div className="p-6 text-sm text-black/60">Search the Junaid Zaidi Library eBook collection by title, author or ISBN.</div>}
+                  {currentPatron&&catalogSearchState==="initial"&&<div className="p-6 text-sm text-black/60">Search the Junaid Zaidi Library eBook collection by title, author or ISBN.</div>}
                   {catalogSearchState==="searching"&&<div role="status" aria-live="polite" className="p-6 text-sm text-black/60">Searching library eBooks…</div>}
                   {catalogSearchState==="empty"&&<div className="p-6 text-sm text-black/60">No matching eBooks were found.</div>}
                   {catalogSearchState==="error"&&<div role="alert" className="m-4 rounded border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950"><p>{catalogSearchError}</p><button type="button" onClick={()=>void performCatalogSearch(opacSearchQuery)} className="mt-3 font-bold underline">Try again</button></div>}
@@ -1440,7 +1136,7 @@ export default function App() {
                     </button>
                     );
                   })}
-                  {catalogMode==="local"&&visibleCatalogBooks.length === 0 && catalogSearchState==="initial" && contentServiceStatus !== "checking" && contentServiceStatus !== "unavailable" && (
+                  {false&&visibleCatalogBooks.length === 0 && catalogSearchState==="initial" && contentServiceStatus !== "checking" && contentServiceStatus !== "unavailable" && (
                     <div className="p-8 text-center text-black/40">
                       <Book className="w-10 h-10 mx-auto mb-3 text-black/20" />
                       <p className="text-sm font-semibold">No digital titles are currently available.</p>
