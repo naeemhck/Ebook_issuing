@@ -1,4 +1,4 @@
-import type { AdminLoanDetailResponse, AdminLoanListResponse, AdminLoanStatus, AdminLoanSummary, CatalogSearchResponse, Ebook, EbookIssue, KohaPatron, MyEbookLoan } from "../types";
+import type { AdminLoanDetailResponse, AdminLoanListResponse, AdminLoanStatus, AdminLoanSummary, CatalogSearchResponse, Ebook, EbookAccessRequest, EbookIssue, KohaPatron, LibrarianEbookRequest, MyEbookLoan } from "../types";
 
 export class ApiError extends Error {
   constructor(public status:number,public code:string,message:string,public details?:unknown){super(message);this.name="ApiError";}
@@ -92,7 +92,8 @@ export async function requestJson<T>(path:string,init:RequestInit={}){
 }
 
 export type SessionState={authenticated:boolean;user:KohaPatron|{role:"LIBRARIAN";username:string}|null};
-export type ActiveIssueResult={hasActive:boolean;ebookRegistered:boolean;issue?:EbookIssue;ebook?:Ebook};
+export type ActiveIssueResult={hasActive:boolean;ebookRegistered:boolean;issue?:EbookIssue;ebook?:Ebook;request?:EbookAccessRequest|null};
+export type EbookRequestResult={success:true;state:"pending"|"active";message:string;request:EbookAccessRequest|null;issue?:EbookIssue};
 export type ReaderSession={token:string;readerToken:string;issueId:string;expiresAt:string;expires_at:number};
 export type Progress={locationType:string;locationValue:string;totalSeconds:number};
 
@@ -124,7 +125,11 @@ export const portalApi={
   searchCatalog:(query:string,page=1,limit=12,signal?:AbortSignal)=>requestJson<CatalogSearchResponse>(`/api/catalog/search?q=${encodeURIComponent(query)}&page=${encodeURIComponent(String(page))}&limit=${encodeURIComponent(String(limit))}`,{signal}),
   resolveBiblio:(biblioId:number,signal?:AbortSignal)=>requestJson<{ebook:Ebook}>(`/api/ebooks/access?biblioId=${encodeURIComponent(String(biblioId))}`,{signal}),
   activeIssue:(ebookId:string,signal?:AbortSignal)=>requestJson<ActiveIssueResult>(`/api/issues/check-active?ebook_id=${encodeURIComponent(ebookId)}`,{signal}),
-  createIssue:(ebookId:string)=>requestJson<{success:true;message:string;issue:EbookIssue}>("/api/issues",{method:"POST",body:JSON.stringify({ebook_id:ebookId})}),
+  requestEbook:(ebookId:string)=>requestJson<EbookRequestResult>("/api/ebook-requests",{method:"POST",body:JSON.stringify({ebook_id:ebookId})}),
+  ebookRequests:(signal?:AbortSignal)=>requestJson<{requests:EbookAccessRequest[]}>("/api/ebook-requests",{signal}),
+  adminEbookRequests:(status?:string,signal?:AbortSignal)=>requestJson<{requests:LibrarianEbookRequest[]}>(`/api/admin/ebook-requests${status?`?status=${encodeURIComponent(status)}`:""}`,{signal}),
+  approveEbookRequest:(id:string)=>requestJson<{success:true;request:LibrarianEbookRequest;issue:EbookIssue}>(`/api/admin/ebook-requests/${encodeURIComponent(id)}/approve`,{method:"POST"}),
+  rejectEbookRequest:(id:string,reason?:string)=>requestJson<{success:true;request:LibrarianEbookRequest}>(`/api/admin/ebook-requests/${encodeURIComponent(id)}/reject`,{method:"POST",body:JSON.stringify({reason})}),
   returnIssue:(issueId:string)=>requestJson<{success:true;issue:EbookIssue}>(`/api/issues/${encodeURIComponent(issueId)}/return`,{method:"POST"}),
   myLoans:(signal?:AbortSignal)=>requestJson<{loans:MyEbookLoan[]}>("/api/loans/my",{signal}),
   returnLoan:(loanId:string)=>requestJson<{success:true;loan:MyEbookLoan}>(`/api/loans/${encodeURIComponent(loanId)}/return`,{method:"POST"}),

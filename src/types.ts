@@ -34,6 +34,28 @@ export interface EbookIssue {
   status: "ACTIVE" | "EXPIRED" | "RETURNED" | "REVOKED";
 }
 
+export type EbookRequestStatus = "pending" | "approved" | "rejected" | "cancelled" | "expired";
+export interface EbookAccessRequest {
+  request_id: string;
+  patron_id: string;
+  ebook_id: string;
+  biblio_id: string;
+  title: string;
+  author: string;
+  status: EbookRequestStatus;
+  requested_at: string;
+  approved_at: string | null;
+  rejected_at: string | null;
+  rejection_reason: string | null;
+  issue: EbookIssue | null;
+}
+export interface LibrarianEbookRequest extends EbookAccessRequest {
+  patron_name: string;
+  patron_cardnumber: string;
+  approved_by?: string | null;
+  rejected_by?: string | null;
+}
+
 export interface ReadingHistory {
   history_id: string;
   issue_id: string;

@@ -31,6 +31,7 @@ const cleanupDatabaseFixtures = async () => {
     await prisma.$transaction([
       prisma.downloadLog.deleteMany({ where: { issueId: { in: issueIds } } }),
       prisma.accessEvent.deleteMany({ where: { OR: [{ issueId: { in: issueIds } }, { ebookId: { in: ebookIds } }] } }),
+      prisma.ebookAccessRequest.deleteMany({ where: { ebookId: { in: ebookIds } } }),
       prisma.ebookIssue.deleteMany({ where: { id: { in: issueIds } } }),
       prisma.ebook.deleteMany({ where: { id: { in: ebookIds } } }),
       prisma.accessPolicy.deleteMany({ where: { id: { in: ebooks.flatMap((ebook) => ebook.accessPolicyId ? [ebook.accessPolicyId] : []) } } }),
@@ -43,7 +44,7 @@ afterEach(cleanupDatabaseFixtures);
 afterAll(() => fs.writeFileSync(file, original, "utf8"));
 const patron = async (app: any, cardnumber = "student123") => { const agent = request.agent(app); await agent.post("/api/auth/patron/login").send({ cardnumber, password: "password" }).expect(200); return agent; };
 const librarian = async (app: any) => { const agent = request.agent(app); await agent.post("/api/auth/librarian/login").send({ username: "librarian", password: "password" }).expect(200); return agent; };
-const createDatabaseIssue = async (app: any, agent: any, fixture: string, kohaBiblioId: number) => {
+const seedDatabaseEbook = async (fixture: string, kohaBiblioId: number) => {
   assertTestDatabase();
   const pdf = Buffer.from("%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n%%EOF\n");
   const ebookId = `server-test-${fixture}`;
@@ -52,10 +53,21 @@ const createDatabaseIssue = async (app: any, agent: any, fixture: string, kohaBi
   fs.writeFileSync(path.join(integrationPdfRoot, storageKey), pdf);
   const policy = await prisma.accessPolicy.create({ data: { name: `Server integration ${fixture}`, allowedDepartments: ["All"], loanDays: 7, maxActiveLoans: 10 } });
   await prisma.ebook.create({ data: { id: ebookId, kohaBiblioId, source: "LOCAL", titleCache: `Integration ${fixture}`, authorCache: "Test Author", storageKey, originalFilename: `${fixture}.pdf`, fileSizeBytes: BigInt(pdf.length), fileUploadedAt: new Date(), fileVersion: 1, status: "ACTIVE", accessPolicyId: policy.id, createdBy: fixtureCreator } });
-  const response = await agent.post("/api/issues").send({ ebook_id: ebookId });
-  expect(response.status, `Issue fixture creation failed: ${JSON.stringify(response.body)}`).toBe(201);
-  expect(response.body.issue?.issue_id, `Issue fixture response was invalid: ${JSON.stringify(response.body)}`).toEqual(expect.any(String));
-  return { ebookId, issue: response.body.issue as { issue_id: string } };
+  return { ebookId, storageKey };
+};
+const createDatabaseRequest = async (app: any, agent: any, fixture: string, kohaBiblioId: number) => {
+  const { ebookId, storageKey } = await seedDatabaseEbook(fixture, kohaBiblioId);
+  const requested = await agent.post("/api/ebook-requests").send({ ebook_id: ebookId });
+  expect(requested.status, `Request fixture creation failed: ${JSON.stringify(requested.body)}`).toBe(201);
+  expect(requested.body.request?.request_id, `Request fixture response was invalid: ${JSON.stringify(requested.body)}`).toEqual(expect.any(String));
+  return { ebookId, storageKey, request: requested.body.request };
+};
+const createDatabaseIssue = async (app: any, agent: any, fixture: string, kohaBiblioId: number) => {
+  const { ebookId, request } = await createDatabaseRequest(app, agent, fixture, kohaBiblioId);
+  const approved = await (await librarian(app)).post(`/api/admin/ebook-requests/${request.request_id}/approve`);
+  expect(approved.status, `Approval fixture failed: ${JSON.stringify(approved.body)}`).toBe(200);
+  expect(approved.body.issue?.issue_id, `Approval fixture response was invalid: ${JSON.stringify(approved.body)}`).toEqual(expect.any(String));
+  return { ebookId, request, issue: approved.body.issue as { issue_id: string } };
 };
 
 describe("secure authentication", () => {
@@ -74,11 +86,18 @@ describe("secure authentication", () => {
   it("requires a patron session for the My eBooks loan list", async () => { const app = await createApp(config); await request(app).get("/api/loans/my").expect(401); });
   it("requires a patron session for a self-service return", async () => { const app = await createApp(config); await request(app).post("/api/loans/loan-1/return").expect(401); });
   it("requires a librarian session for the admin loan overview", async () => { const app = await createApp(config); await request(app).get("/api/admin/loans").expect(401); });
+  it("requires a patron session to create an eBook request", async () => { const app = await createApp(config); await request(app).post("/api/ebook-requests").send({ ebook_id: "eb-test" }).expect(401); });
+  it("prevents patrons from using librarian request endpoints", async () => { const app = await createApp(config); await (await patron(app)).get("/api/admin/ebook-requests").expect(403); });
   it("denies a patron access to all admin loan operations", async () => { const app = await createApp(config); const agent = await patron(app); await agent.get("/api/admin/loans").expect(403); await agent.get("/api/admin/loans/00000000-0000-4000-8000-000000000001").expect(403); await agent.post("/api/admin/loans/00000000-0000-4000-8000-000000000001/revoke").expect(403); await agent.post("/api/admin/loans/00000000-0000-4000-8000-000000000001/restore").expect(403); });
   it.skipIf(!databaseTestsEnabled)("allows a librarian to request the paginated admin loan overview", async () => { const app = await createApp(config); const owner = await patron(app); const { issue } = await createDatabaseIssue(app, owner, "admin-overview", 910001); const response = await (await librarian(app)).get("/api/admin/loans?page=1&limit=10").expect(200); expect(response.body.loans).toEqual(expect.arrayContaining([expect.objectContaining({ loan_id: issue.issue_id })])); expect(response.body.pagination).toMatchObject({ page: 1, limit: 10 }); });
   it.skipIf(!databaseTestsEnabled)("prevents a patron from returning another patron's issue", async () => { const app = await createApp(config); const owner = await patron(app); const { issue } = await createDatabaseIssue(app, owner, "ownership", 910002); const other = await patron(app, "student789"); await other.post(`/api/issues/${issue.issue_id}/return`).expect(403); });
   it.skipIf(!databaseTestsEnabled)("uses a 32-byte base64url reader token", async () => { const app = await createApp(config); const agent = await patron(app); const { ebookId, issue } = await createDatabaseIssue(app, agent, "reader-token", 910003); const res = await agent.post("/api/secure/request-token").send({ issue_id: issue.issue_id, ebook_id: ebookId }).expect(200); expect(res.body.token).toMatch(/^[A-Za-z0-9_-]{43}$/); });
   it.skipIf(!databaseTestsEnabled)("does not issue a reader token for an expired issue", async () => { const app = await createApp(config); const agent = await patron(app); const { ebookId, issue } = await createDatabaseIssue(app, agent, "expired", 910004); const expiredAt = new Date(Date.now() - 60_000); await prisma.ebookIssue.update({ where: { id: issue.issue_id }, data: { status: "EXPIRED", issuedAt: new Date(expiredAt.getTime() - 60_000), expiresAt: expiredAt } }); await agent.post("/api/secure/request-token").send({ issue_id: issue.issue_id, ebook_id: ebookId }).expect(403); });
+  it.skipIf(!databaseTestsEnabled)("creates one pending request and returns it for a duplicate submission", async () => { const app=await createApp(config);const agent=await patron(app);const {ebookId,request:created}=await createDatabaseRequest(app,agent,"pending",910005);const duplicate=await agent.post("/api/ebook-requests").send({ebook_id:ebookId}).expect(200);expect(duplicate.body.request.request_id).toBe(created.request_id);expect(await prisma.ebookAccessRequest.count({where:{ebookId}})).toBe(1);expect(await prisma.ebookIssue.count({where:{ebookId}})).toBe(0);await agent.post("/api/secure/request-token").send({issue_id:created.request_id,ebook_id:ebookId}).expect(404);await agent.get(`/api/reader/${created.request_id}/document`).set("Authorization","Bearer not-a-reader-token").expect(403); });
+  it.skipIf(!databaseTestsEnabled)("lists only the authenticated patron's requests",async()=>{const app=await createApp(config);const owner=await patron(app);const {request:owned}=await createDatabaseRequest(app,owner,"owned-request",910006);const other=await patron(app,"student789");const response=await other.get("/api/ebook-requests").expect(200);expect(response.body.requests).not.toEqual(expect.arrayContaining([expect.objectContaining({request_id:owned.request_id})]));await other.get(`/api/ebook-requests/${owned.request_id}`).expect(404);});
+  it.skipIf(!databaseTestsEnabled)("allows a librarian to list and reject a pending request without creating a loan",async()=>{const app=await createApp(config);const owner=await patron(app);const {ebookId,request:pending}=await createDatabaseRequest(app,owner,"reject",910007);const staff=await librarian(app);const list=await staff.get("/api/admin/ebook-requests?status=pending").expect(200);expect(list.body.requests).toEqual(expect.arrayContaining([expect.objectContaining({request_id:pending.request_id})]));const rejected=await staff.post(`/api/admin/ebook-requests/${pending.request_id}/reject`).send({reason:"Course access is not approved."}).expect(200);expect(rejected.body.request).toMatchObject({status:"rejected",rejection_reason:"Course access is not approved."});expect(await prisma.ebookIssue.count({where:{ebookId}})).toBe(0);await owner.post("/api/secure/request-token").send({issue_id:pending.request_id,ebook_id:ebookId}).expect(404);await staff.post(`/api/admin/ebook-requests/${pending.request_id}/approve`).expect(409);});
+  it.skipIf(!databaseTestsEnabled)("creates exactly one loan for concurrent approval attempts",async()=>{const app=await createApp(config);const owner=await patron(app);const {ebookId,request:pending}=await createDatabaseRequest(app,owner,"concurrent",910008);const first=await librarian(app);const second=await librarian(app);const responses=await Promise.all([first.post(`/api/admin/ebook-requests/${pending.request_id}/approve`),second.post(`/api/admin/ebook-requests/${pending.request_id}/approve`)]);expect(responses.map(item=>item.status).sort()).toEqual([200,409]);expect(await prisma.ebookIssue.count({where:{ebookId}})).toBe(1);});
+  it.skipIf(!databaseTestsEnabled)("denies approval when the protected mapping becomes invalid",async()=>{const app=await createApp(config);const owner=await patron(app);const {ebookId,storageKey,request:pending}=await createDatabaseRequest(app,owner,"stale-mapping",910009);fs.rmSync(path.join(integrationPdfRoot,storageKey));await (await librarian(app)).post(`/api/admin/ebook-requests/${pending.request_id}/approve`).expect(409);expect(await prisma.ebookIssue.count({where:{ebookId}})).toBe(0);expect((await prisma.ebookAccessRequest.findUnique({where:{id:pending.request_id}}))?.status).toBe("PENDING");});
 });
 
 describe("storage mode isolation",()=>{

@@ -19,7 +19,7 @@ export async function resetE2eData() {
   await fs.writeFile(path.join(storageRoot, "e2e.pdf"), pdf);
   await prisma.$transaction([
     prisma.downloadLog.deleteMany(), prisma.accessEvent.deleteMany(), prisma.readingProgress.deleteMany(),
-    prisma.readerSession.deleteMany(), prisma.ebookIssue.deleteMany(), prisma.ebook.deleteMany(),
+    prisma.readerSession.deleteMany(), prisma.ebookAccessRequest.deleteMany(), prisma.ebookIssue.deleteMany(), prisma.ebook.deleteMany(),
     prisma.accessPolicy.deleteMany(), prisma.adminAuditLog.deleteMany()
   ]);
   const policy = await prisma.accessPolicy.create({ data: { name: "e2e-policy", loanDays: 7, maxActiveLoans: 10, allowedDepartments: ["All"] } });

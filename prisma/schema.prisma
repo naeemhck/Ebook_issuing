@@ -26,6 +26,14 @@ enum IssueStatus {
   REVOKED
 }
 
+enum EbookRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+  EXPIRED
+}
+
 enum AccessResult {
   ALLOWED
   DENIED
@@ -54,6 +62,8 @@ enum AuditAction {
   POLICY_CREATED
   POLICY_UPDATED
   POLICY_DELETED
+  EBOOK_REQUEST_APPROVED
+  EBOOK_REQUEST_REJECTED
 }
 
 model Ebook {
@@ -86,6 +96,7 @@ model Ebook {
   accessPolicy       AccessPolicy? @relation(fields: [accessPolicyId], references: [id], onDelete: SetNull)
   issues             EbookIssue[]
   accessEvents       AccessEvent[]
+  accessRequests     EbookAccessRequest[]
 
   @@index([status])
   @@index([source])
@@ -130,6 +141,7 @@ model EbookIssue {
   readingProgress            ReadingProgress?
   accessEvents               AccessEvent[]
   downloadLogs               DownloadLog[]
+  approvalRequest            EbookAccessRequest?
 
   @@index([kohaPatronId])
   @@index([ebookId])
@@ -138,6 +150,35 @@ model EbookIssue {
   @@index([kohaPatronId, status])
   @@index([ebookId, status])
   @@map("ebook_issues")
+}
+
+model EbookAccessRequest {
+  id                         String             @id @default(uuid())
+  kohaPatronId               Int                @map("koha_patron_id")
+  patronCardnumberSnapshot   String             @map("patron_cardnumber_snapshot")
+  patronNameSnapshot         String?            @map("patron_name_snapshot")
+  patronCategoryCodeSnapshot String?            @map("patron_category_code_snapshot")
+  departmentSnapshot         String?            @map("department_snapshot")
+  branchCodeSnapshot         String?            @map("branch_code_snapshot")
+  ebookId                    String             @map("ebook_id")
+  issueId                    String?            @unique @map("issue_id")
+  status                     EbookRequestStatus @default(PENDING)
+  requestedAt                DateTime           @default(now()) @map("requested_at")
+  approvedAt                 DateTime?           @map("approved_at")
+  approvedBy                 String?             @map("approved_by")
+  rejectedAt                 DateTime?           @map("rejected_at")
+  rejectedBy                 String?             @map("rejected_by")
+  rejectionReason            String?             @map("rejection_reason")
+  expiresAt                  DateTime?           @map("expires_at")
+  createdAt                  DateTime           @default(now()) @map("created_at")
+  updatedAt                  DateTime           @updatedAt @map("updated_at")
+  ebook                      Ebook              @relation(fields: [ebookId], references: [id], onDelete: Restrict)
+  issue                      EbookIssue?         @relation(fields: [issueId], references: [id], onDelete: SetNull)
+
+  @@index([kohaPatronId, status])
+  @@index([ebookId, status])
+  @@index([status, requestedAt])
+  @@map("ebook_access_requests")
 }
 
 model ReaderSession {

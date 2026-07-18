@@ -1,0 +1,56 @@
+{
+  "reportDate": "2026-07-16",
+  "portal": {
+    "branch": "v4-koha-backed-reader",
+    "commit": "aa5930647e00b77b9eebba05d10f214c3467e4bc",
+    "workingTreeClean": false,
+    "storageModeDefault": "local",
+    "typescript": "PASS",
+    "build": "PASS",
+    "testsPassed": 119,
+    "testsSkipped": 4
+  },
+  "koha": {
+    "version": "26.05.01-1",
+    "instance": "library",
+    "pluginVersion": "0.1.2",
+    "pluginInstalled": true,
+    "oauth": "PARTIAL",
+    "metadata": "PARTIAL",
+    "get": "PARTIAL",
+    "head": "PARTIAL",
+    "range206": "PARTIAL",
+    "range416": "PARTIAL"
+  },
+  "features": {
+    "studentLogin": "PARTIAL",
+    "sessionRestore": "PARTIAL",
+    "catalogSearch": "PARTIAL",
+    "issueCreation": "PARTIAL",
+    "activeLoan": "PARTIAL",
+    "return": "PARTIAL",
+    "expiry": "PARTIAL",
+    "readerSession": "BLOCKED",
+    "pdfReader": "BLOCKED",
+    "progress": "PENDING"
+  },
+  "currentBlockers": [
+    "The observed current loan is denied as INVALID_MAPPING, blocking Continue Reading and a usable reader session.",
+    "Credential-free live plugin route probes timed out even though Apache is active; current API responsiveness conflicts with older successful live evidence."
+  ],
+  "deferredTests": [
+    "Four database-gated Vitest cases requiring an isolated TEST_DATABASE_URL",
+    "Credentialed current Koha OAuth, metadata, GET, HEAD, 206, 416 and denial matrix",
+    "Post-Apache-correction Content-Length verification",
+    "Positive mapped catalogue-to-reader browser workflow",
+    "PDF.js range, progress, return, expiry, revocation and cross-account browser acceptance",
+    "Performance, accessibility, penetration, operational rollback and production-ingress testing"
+  ],
+  "completion": {
+    "coreImplementationPercent": 84,
+    "endToEndAcceptancePercent": 55,
+    "productionReadinessPercent": 40,
+    "overallPercent": 68
+  },
+  "nextAction": "Capture the precise failing endpoint/status and safe error code, then perform a read-only comparison of the loan eBook/biblio identity with current plugin metadata to identify the exact INVALID_MAPPING subtype before making changes."
+}
