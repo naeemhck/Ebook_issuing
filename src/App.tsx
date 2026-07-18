@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { lazy, Suspense, useState, useEffect, useRef, useCallback } from "react";
 import { 
   Book, 
   BookOpen, 
@@ -29,13 +29,16 @@ import {
   ChevronRight
 } from "lucide-react";
 import { Ebook, EbookAccessRequest, EbookIssue, ReadingHistory, DownloadLog, KohaPatron, KohaConfig, CatalogSearchResult, MyEbookLoan } from "./types";
-import { PdfReader } from "./components/PdfReader";
 import { MyEbooks } from "./components/MyEbooks";
 import { StudentDashboard } from "./components/StudentDashboard";
-import { AdminEbookDashboard } from "./components/AdminEbookDashboard";
-import { AdminEbookRequests } from "./components/AdminEbookRequests";
 import { ApiError, catalogSearchMessage, diagnosticReason, isAbortError, loanListMessage, loginMessage, patronSessionIsInvalid, patronSessionIsValid, portalApi, readerSessionMessage, readOpacDestination, safeInternalDestination, safeMessage } from "./api/portalApi";
 import comsatsLogo from "./assets/comsats-logo.png";
+
+const PdfReader=lazy(()=>import("./components/PdfReader").then(module=>({default:module.PdfReader})));
+const AdminEbookDashboard=lazy(()=>import("./components/AdminEbookDashboard").then(module=>({default:module.AdminEbookDashboard})));
+const AdminEbookRequests=lazy(()=>import("./components/AdminEbookRequests").then(module=>({default:module.AdminEbookRequests})));
+
+function ReaderSessionClock(){const[seconds,setSeconds]=useState(0);useEffect(()=>{const timer=window.setInterval(()=>setSeconds(value=>value+1),1000);return()=>window.clearInterval(timer);},[]);return <span>SESSION: {Math.floor(seconds/60)}m {seconds%60}s</span>;}
 
 function studentTabFromLocation(pathname = window.location.pathname) {
   if (pathname === "/dashboard" || pathname === "/") return "dashboard";
@@ -132,7 +135,6 @@ export default function App() {
   const [readerLoading, setReaderLoading] = useState(false);
   const [readerError, setReaderError] = useState("");
   const [readerCurrentPage, setReaderCurrentPage] = useState(1);
-  const [readerTimeSpent, setReaderTimeSpent] = useState(0);
   const [readerReturnTab,setReaderReturnTab]=useState<"catalog"|"loans">("catalog");
 
   // Auto save/log intervals in reader
@@ -169,7 +171,6 @@ export default function App() {
     if (activeTab === "reader" && activeReaderEbook && activeReaderIssue) {
       interval = setInterval(() => {
         timeSpentRef.current += 1;
-        setReaderTimeSpent((prev) => prev + 1);
         
         // Every 30 seconds, automatically push progress to server
         if (timeSpentRef.current % 30 === 0) {
@@ -183,7 +184,6 @@ export default function App() {
         logReadingProgress(activeReaderIssue.issue_id, readerCurrentPage, timeSpentRef.current);
       }
       timeSpentRef.current = 0;
-      setReaderTimeSpent(0);
     }
     return () => clearInterval(interval);
   }, [activeTab, activeReaderEbook, activeReaderIssue, readerCurrentPage]);
@@ -317,10 +317,6 @@ export default function App() {
         const me = await safeResponseJson(meResponse);
         if (!meResponse.ok || !me?.authenticated || me.user?.role !== "LIBRARIAN") throw new Error("SESSION_NOT_PERSISTED");
         setAdminAuthenticated(true);
-        fetchEbooks();
-        fetchIssues();
-        fetchReports();
-        fetchConfig();
         triggerNotification(`Welcome, ${adminLoginUser}! Admin console unlocked.`);
       } else {
         setAdminLoginError(data?.error?.message || "Invalid Koha staff credentials.");
@@ -1041,9 +1037,9 @@ export default function App() {
                   )}
 
                   {activeTab === "admin-ebooks" && (
-                    <AdminEbookDashboard onSessionExpired={handleAdminSessionExpired} />
+                    <Suspense fallback={<div role="status" className="cui-state-card">Loading eBook administration...</div>}><AdminEbookDashboard onSessionExpired={handleAdminSessionExpired} /></Suspense>
                   )}
-                  {activeTab === "ebook-requests" && <AdminEbookRequests onSessionExpired={handleAdminSessionExpired} />}
+                  {activeTab === "ebook-requests" && <Suspense fallback={<div role="status" className="cui-state-card">Loading eBook requests...</div>}><AdminEbookRequests onSessionExpired={handleAdminSessionExpired} /></Suspense>}
 
                   {/* CIRCULATION TAB */}
                   {activeTab === "circulation" && (
@@ -1302,7 +1298,7 @@ export default function App() {
                   {readerReturnTab==="loans"?"Back to My eBooks":"Back to book details"}
                 </button>
               </div>
-              <PdfReader
+              <Suspense fallback={<div role="status" className="flex flex-1 items-center justify-center text-white">Loading secure reader...</div>}><PdfReader
                 issueId={activeReaderIssue.issue_id}
                 token={readerToken}
                 initialPage={readerCurrentPage}
@@ -1317,7 +1313,7 @@ export default function App() {
                   void fetchMyLoans();
                   navigateStudent(readerReturnTab);
                 }}
-              />
+              /></Suspense>
               {false && <div className="flex-1 flex flex-col bg-zinc-800 relative overflow-hidden select-none">
                 <div className="absolute inset-0 flex items-center justify-center pointer-events-none opacity-[0.03] select-none uppercase font-mono font-bold text-5xl rotate-45 text-white">
                   CONFIDENTIAL · {activeReaderIssue.koha_patron_id}
@@ -1325,7 +1321,7 @@ export default function App() {
                 <div className="w-full flex justify-between items-center text-xs font-mono text-white/55 bg-zinc-900 px-4 py-2 border-b border-white/5">
                   <span>PROTECTED PDF STREAM</span>
                   <span>PAGE: {readerCurrentPage} / {activeReaderEbook.pages}</span>
-                  <span>SESSION: {Math.floor(readerTimeSpent / 60)}m {readerTimeSpent % 60}s</span>
+                  <ReaderSessionClock />
                 </div>
                 <div className="flex-1 flex flex-col justify-center items-center text-center p-8 space-y-4">
                   <div className="max-w-xl space-y-4">
