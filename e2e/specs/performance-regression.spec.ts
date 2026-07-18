@@ -16,5 +16,7 @@ test("does not duplicate librarian bootstrap requests",async({page})=>{
   await expect(page.locator("#admin-layout")).toBeVisible();
   await page.waitForLoadState("networkidle");
   console.info("LIBRARIAN_BOOTSTRAP_REQUEST_COUNTS",Object.fromEntries(counts));
-  for(const endpoint of ["/api/ebooks","/api/reports/issues","/api/reports/reading-history","/api/reports/downloads","/api/capabilities"])expect(counts.get(endpoint),endpoint).toBe(1);
+  for(const endpoint of ["/api/reports/issues","/api/reports/reading-history","/api/reports/downloads"])expect(counts.get(endpoint),endpoint).toBe(1);
+  expect(counts.get("/api/ebooks")??0,"removed portal inventory bootstrap").toBe(0);
+  expect(counts.get("/api/capabilities")??0,"removed storage-mode capability probe").toBe(0);
 });

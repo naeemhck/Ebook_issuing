@@ -1,5 +1,3 @@
-import fs from "node:fs/promises";
-import path from "node:path";
 import { EbookStatus, IssueStatus } from "@prisma/client";
 import { prisma } from "../server/db/prisma.js";
 
@@ -11,12 +9,7 @@ export const ids = {
   returnedLoan: "20000000-0000-4000-8000-000000000004", otherLoan: "20000000-0000-4000-8000-000000000005"
 } as const;
 
-const pdf = Buffer.from("JVBERi0xLjQKMSAwIG9iajw8L1R5cGUvQ2F0YWxvZy9QYWdlcyAyIDAgUj4+ZW5kb2JqCjIgMCBvYmo8PC9UeXBlL1BhZ2VzL0tpZHNbMyAwIFJdL0NvdW50IDE+PmVuZG9iagozIDAgb2JqPDwvVHlwZS9QYWdlL1BhcmVudCAyIDAgUi9NZWRpYUJveFswIDAgMjAwIDIwMF0+PmVuZG9iagp0cmFpbGVyPDwvUm9vdCAxIDAgUj4+CiUlRU9GCg==", "base64");
-
 export async function resetE2eData() {
-  const storageRoot = process.env.PDF_STORAGE_ROOT!;
-  await fs.mkdir(storageRoot, { recursive: true });
-  await fs.writeFile(path.join(storageRoot, "e2e.pdf"), pdf);
   await prisma.$transaction([
     prisma.downloadLog.deleteMany(), prisma.accessEvent.deleteMany(), prisma.readingProgress.deleteMany(),
     prisma.readerSession.deleteMany(), prisma.ebookAccessRequest.deleteMany(), prisma.ebookIssue.deleteMany(), prisma.ebook.deleteMany(),
@@ -29,8 +22,9 @@ export async function resetE2eData() {
     [ids.otherEbook, 105, "Other Patron Book", "Private Author"]
   ] as const;
   for (const [id, kohaBiblioId, titleCache, authorCache] of books) await prisma.ebook.create({ data: {
-    id, kohaBiblioId, titleCache, authorCache, storageKey: "e2e.pdf", originalFilename: "e2e.pdf",
-    mimeType: "application/pdf", fileSizeBytes: BigInt(pdf.length), fileVersion: 1, status: EbookStatus.ACTIVE, accessPolicyId: policy.id
+    id, kohaBiblioId, titleCache, authorCache, originalFilename: "simulated.pdf", mimeType: "application/pdf",
+    fileSizeBytes: BigInt(1024), checksumSha256: "0".repeat(64), kohaUploadIdCache: kohaBiblioId,
+    kohaVerifiedAt: new Date(), status: EbookStatus.ACTIVE, accessPolicyId: policy.id
   } });
   const now = Date.now();
   const issue = (id: string, ebookId: string, patron: number, status: IssueStatus, issued: number, expires: number, returnedAt?: Date) => prisma.ebookIssue.create({ data: {

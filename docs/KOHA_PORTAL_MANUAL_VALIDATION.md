@@ -14,8 +14,8 @@ Use only the project-owned synthetic PDF already mapped to Koha biblio 1/upload 
 10. Confirm an invalid, suffix, multi-range, reversed, CR/LF, and overlong Range is rejected safely; supported-but-unsatisfiable ranges preserve `Content-Range: bytes */30097`.
 11. Return the issue and confirm later token/document requests are denied. Repeat after forced expiry.
 12. Confirm a second patron cannot request a token, read the document, or read/update progress for the first patron's issue.
-13. Confirm no new file appears under `PDF_STORAGE_ROOT`, `PDF_TEMP_ROOT`, `protected-ebooks`, public assets, or PostgreSQL.
-14. Confirm the librarian console has no eBook inventory/upload/mapping control in Koha mode and legacy file-management endpoints return the controlled disabled response.
+13. Confirm no protected PDF appears in portal storage, public assets, or PostgreSQL.
+14. Confirm the librarian console has no portal eBook inventory, upload, or mapping control and the legacy file-management routes do not exist.
 15. Confirm no `Authorization` header sent to Koha, OAuth token, client ID/secret, `Set-Cookie`, internal Koha URL, or filesystem path appears in browser responses or logs.
 
 Automated commands:

@@ -22,12 +22,9 @@ export type LoanRecord = {
   ebook: {
     id: string;
     kohaBiblioId: number;
-    source: "LOCAL" | "KOHA";
     titleCache: string | null;
     authorCache: string | null;
     status: EbookStatus;
-    storageKey: string;
-    fileVersion: number;
     downloadAllowed: boolean;
   };
 };

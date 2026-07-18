@@ -31,9 +31,7 @@ jobs:
       KOHA_API_URL: http://koha.invalid/api/v1
       KOHA_CLIENT_ID: ""
       KOHA_CLIENT_SECRET: ""
-      PDF_STORAGE_MODE: local
-      PDF_STORAGE_ROOT: ./storage/ci/ebooks
-      PDF_TEMP_ROOT: ./storage/ci/temp
+      PDF_STORAGE_MODE: koha
       DISABLE_HMR: "true"
     services:
       postgres:

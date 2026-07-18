@@ -22,7 +22,7 @@ content in screenshots or validation notes.
 
 ## 2. Librarian login and dashboard
 
-1. Start the portal using the intended `PDF_STORAGE_MODE`.
+1. Start the portal with the required `PDF_STORAGE_MODE=koha` configuration.
 2. Open `/admin/ebooks`.
 3. Sign in with a test Koha staff account already authorized for this portal.
 4. Confirm eBook Administration appears in the existing librarian navigation.
@@ -115,7 +115,6 @@ Expected network behavior:
 
 Run list, detail, revoke, valid restore, invalid mapping, and reader denial in:
 
-- `PDF_STORAGE_MODE=local`, using only protected local storage;
 - `PDF_STORAGE_MODE=koha`, using server-to-server plugin metadata/content.
 
 There must be no fallback between modes and no second PDF copy. Finally rerun
@@ -123,5 +122,5 @@ patron sign-in, catalogue search, issue, My eBooks, reader open, HEAD, 206, 416,
 progress, early return, and returned/expired denial.
 
 Record sanitized status codes and evidence. Do not claim live acceptance until
-the migration, real database, both configured storage modes, and browser checks
+the migration, real database, required Koha storage configuration, and browser checks
 have actually completed.
