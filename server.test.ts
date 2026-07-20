@@ -1,4 +1,4 @@
-import { beforeEach, afterEach, afterAll, describe, expect, it } from "vitest";
+import { beforeEach, afterEach, afterAll, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import fs from "fs";
 import path from "path";
@@ -36,7 +36,7 @@ const cleanupDatabaseFixtures = async () => {
     ]);
   }
 };
-afterEach(cleanupDatabaseFixtures);
+afterEach(async()=>{vi.restoreAllMocks();await cleanupDatabaseFixtures();});
 afterAll(() => fs.writeFileSync(file, original, "utf8"));
 const patron = async (app: any, cardnumber = "student123") => { const agent = request.agent(app); await agent.post("/api/auth/patron/login").send({ cardnumber, password: "password" }).expect(200); return agent; };
 const librarian = async (app: any) => { const agent = request.agent(app); await agent.post("/api/auth/librarian/login").send({ username: "librarian", password: "password" }).expect(200); return agent; };
@@ -69,6 +69,7 @@ describe("secure authentication", () => {
   it("allows a librarian to use librarian routes", async () => { const app = await createApp(config); await (await librarian(app)).get("/api/admin/config/status").expect(200); });
   it("rejects invalid patron credentials", async () => { const app = await createApp(config); await request(app).post("/api/auth/patron/login").send({ cardnumber: "student123", password: "wrong" }).expect(401); });
   it("classifies invalid credentials without reporting Koha unavailable", async () => { const app = await createApp(config); const response = await request(app).post("/api/auth/patron/login").send({ cardnumber: "student123", password: "wrong" }).expect(401); expect(response.body.error.code).toBe("INVALID_CREDENTIALS"); });
+  it("returns a bounded Koha timeout without creating a patron session", async () => { const fetchMock=vi.spyOn(globalThis,"fetch").mockRejectedValueOnce(new DOMException("timed out","TimeoutError"));const app=await createApp({...config,useSimulatedKoha:false,kohaClientId:"client",kohaClientSecret:"secret",patronVerifyPath:"/auth/password/validation"});const agent=request.agent(app);const response=await agent.post("/api/auth/patron/login").send({cardnumber:"student123",password:"password"}).expect(504);expect(response.body.error.code).toBe("KOHA_TIMEOUT");expect(response.headers["set-cookie"]).toBeUndefined();expect(fetchMock).toHaveBeenCalledTimes(1);expect((await agent.get("/api/auth/me").expect(200)).body).toEqual({authenticated:false,user:null}); });
   it("uses a non-Secure development cookie", async () => { const app = await createApp(config); const response = await request(app).post("/api/auth/patron/login").send({ cardnumber: "student123", password: "password" }).expect(200); const cookie = response.headers["set-cookie"]?.[0] ?? ""; expect(cookie).toContain("HttpOnly"); expect(cookie).toContain("SameSite=Lax"); expect(cookie).not.toContain("; Secure"); });
   it("creates and restores a simulated patron session", async () => { const app = await createApp(config); const agent = await patron(app); const res = await agent.get("/api/auth/me").expect(200); expect(res.body.user.role).toBe("PATRON"); });
   it("destroys a session on logout", async () => { const app = await createApp(config); const agent = await patron(app); await agent.post("/api/auth/logout").expect(204); expect((await agent.get("/api/auth/me")).body.authenticated).toBe(false); });
