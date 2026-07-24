@@ -16,9 +16,15 @@ enum EbookStatus {
 
 enum IssueStatus {
   ACTIVE
+  RENEWAL_PENDING
   EXPIRED
   RETURNED
   REVOKED
+}
+
+enum IssueAuthority {
+  LOCAL
+  KOHA_PLUGIN
 }
 
 enum EbookRequestStatus {
@@ -62,29 +68,29 @@ enum AuditAction {
 }
 
 model Ebook {
-  id                 String        @id @default(uuid()) @map("id")
-  kohaBiblioId       Int           @unique @map("koha_biblio_id")
-  titleCache         String?       @map("title_cache")
-  authorCache        String?       @map("author_cache")
-  yearCache          Int?          @map("year_cache")
-  isbnCache          String?       @map("isbn_cache")
-  pagesCache         Int?          @map("pages_cache")
-  originalFilename   String?       @map("original_filename")
-  mimeType           String        @default("application/pdf") @map("mime_type")
-  fileSizeBytes      BigInt?       @map("file_size_bytes")
-  checksumSha256     String?       @map("checksum_sha256")
-  kohaUploadIdCache  Int?          @map("koha_upload_id_cache")
-  kohaVerifiedAt     DateTime?     @map("koha_verified_at")
-  loanDays           Int           @default(14) @map("loan_days")
-  maxConcurrentLoans Int           @default(1) @map("max_concurrent_loans")
-  maxRenewals        Int           @default(0) @map("max_renewals")
-  downloadAllowed    Boolean       @default(false) @map("download_allowed")
-  status             EbookStatus   @default(ACTIVE)
-  accessPolicyId     String?       @map("access_policy_id")
-  createdBy          String?       @map("created_by")
-  createdAt          DateTime      @default(now()) @map("created_at")
-  updatedAt          DateTime      @updatedAt @map("updated_at")
-  accessPolicy       AccessPolicy? @relation(fields: [accessPolicyId], references: [id], onDelete: SetNull)
+  id                 String               @id @default(uuid()) @map("id")
+  kohaBiblioId       Int                  @unique @map("koha_biblio_id")
+  titleCache         String?              @map("title_cache")
+  authorCache        String?              @map("author_cache")
+  yearCache          Int?                 @map("year_cache")
+  isbnCache          String?              @map("isbn_cache")
+  pagesCache         Int?                 @map("pages_cache")
+  originalFilename   String?              @map("original_filename")
+  mimeType           String               @default("application/pdf") @map("mime_type")
+  fileSizeBytes      BigInt?              @map("file_size_bytes")
+  checksumSha256     String?              @map("checksum_sha256")
+  kohaUploadIdCache  Int?                 @map("koha_upload_id_cache")
+  kohaVerifiedAt     DateTime?            @map("koha_verified_at")
+  loanDays           Int                  @default(14) @map("loan_days")
+  maxConcurrentLoans Int                  @default(1) @map("max_concurrent_loans")
+  maxRenewals        Int                  @default(0) @map("max_renewals")
+  downloadAllowed    Boolean              @default(false) @map("download_allowed")
+  status             EbookStatus          @default(ACTIVE)
+  accessPolicyId     String?              @map("access_policy_id")
+  createdBy          String?              @map("created_by")
+  createdAt          DateTime             @default(now()) @map("created_at")
+  updatedAt          DateTime             @updatedAt @map("updated_at")
+  accessPolicy       AccessPolicy?        @relation(fields: [accessPolicyId], references: [id], onDelete: SetNull)
   issues             EbookIssue[]
   accessEvents       AccessEvent[]
   accessRequests     EbookAccessRequest[]
@@ -111,22 +117,33 @@ model AccessPolicy {
 }
 
 model EbookIssue {
-  id                         String           @id @default(uuid())
-  ebookId                    String           @map("ebook_id")
-  kohaPatronId               Int              @map("koha_patron_id")
-  patronNameSnapshot         String?          @map("patron_name_snapshot")
-  patronCategoryCodeSnapshot String?          @map("patron_category_code_snapshot")
-  departmentSnapshot         String?          @map("department_snapshot")
-  branchCodeSnapshot         String?          @map("branch_code_snapshot")
-  issuedAt                   DateTime         @default(now()) @map("issued_at")
-  expiresAt                  DateTime         @map("expires_at")
-  returnedAt                 DateTime?        @map("returned_at")
-  revokedAt                  DateTime?        @map("revoked_at")
-  renewalCount               Int              @default(0) @map("renewal_count")
-  status                     IssueStatus      @default(ACTIVE)
-  createdAt                  DateTime         @default(now()) @map("created_at")
-  updatedAt                  DateTime         @updatedAt @map("updated_at")
-  ebook                      Ebook            @relation(fields: [ebookId], references: [id], onDelete: Restrict)
+  id                         String              @id @default(uuid())
+  ebookId                    String              @map("ebook_id")
+  kohaPatronId               Int                 @map("koha_patron_id")
+  patronNameSnapshot         String?             @map("patron_name_snapshot")
+  patronCategoryCodeSnapshot String?             @map("patron_category_code_snapshot")
+  departmentSnapshot         String?             @map("department_snapshot")
+  branchCodeSnapshot         String?             @map("branch_code_snapshot")
+  issuedAt                   DateTime            @default(now()) @map("issued_at")
+  /// Contractual due date (plugin due_at for KOHA_PLUGIN shadows).
+  expiresAt                  DateTime            @map("expires_at")
+  returnedAt                 DateTime?           @map("returned_at")
+  revokedAt                  DateTime?           @map("revoked_at")
+  /// Lifecycle instant when the loan expired (plugin expired_at). Distinct from expiresAt/due.
+  expiredAt                  DateTime?           @map("expired_at")
+  renewalCount               Int                 @default(0) @map("renewal_count")
+  status                     IssueStatus         @default(ACTIVE)
+  /// LOCAL = portal-authored loan; KOHA_PLUGIN = authoritative Digital Circulation shadow.
+  authority                  IssueAuthority      @default(LOCAL)
+  /// Unique plugin loan_id. Required for KOHA_PLUGIN; must stay null for LOCAL.
+  pluginLoanId               Int?                @unique @map("plugin_loan_id")
+  /// Plugin request_id when known (authoritative shadow metadata).
+  pluginRequestId            Int?                @map("plugin_request_id")
+  /// Plugin row_version for later idempotent synchronization.
+  rowVersion                 Int?                @map("row_version")
+  createdAt                  DateTime            @default(now()) @map("created_at")
+  updatedAt                  DateTime            @updatedAt @map("updated_at")
+  ebook                      Ebook               @relation(fields: [ebookId], references: [id], onDelete: Restrict)
   readerSessions             ReaderSession[]
   readingProgress            ReadingProgress?
   accessEvents               AccessEvent[]
@@ -137,8 +154,10 @@ model EbookIssue {
   @@index([ebookId])
   @@index([status])
   @@index([expiresAt])
+  @@index([authority])
   @@index([kohaPatronId, status])
   @@index([ebookId, status])
+  @@index([authority, status])
   @@map("ebook_issues")
 }
 
@@ -154,16 +173,16 @@ model EbookAccessRequest {
   issueId                    String?            @unique @map("issue_id")
   status                     EbookRequestStatus @default(PENDING)
   requestedAt                DateTime           @default(now()) @map("requested_at")
-  approvedAt                 DateTime?           @map("approved_at")
-  approvedBy                 String?             @map("approved_by")
-  rejectedAt                 DateTime?           @map("rejected_at")
-  rejectedBy                 String?             @map("rejected_by")
-  rejectionReason            String?             @map("rejection_reason")
-  expiresAt                  DateTime?           @map("expires_at")
+  approvedAt                 DateTime?          @map("approved_at")
+  approvedBy                 String?            @map("approved_by")
+  rejectedAt                 DateTime?          @map("rejected_at")
+  rejectedBy                 String?            @map("rejected_by")
+  rejectionReason            String?            @map("rejection_reason")
+  expiresAt                  DateTime?          @map("expires_at")
   createdAt                  DateTime           @default(now()) @map("created_at")
   updatedAt                  DateTime           @updatedAt @map("updated_at")
   ebook                      Ebook              @relation(fields: [ebookId], references: [id], onDelete: Restrict)
-  issue                      EbookIssue?         @relation(fields: [issueId], references: [id], onDelete: SetNull)
+  issue                      EbookIssue?        @relation(fields: [issueId], references: [id], onDelete: SetNull)
 
   @@index([kohaPatronId, status])
   @@index([ebookId, status])

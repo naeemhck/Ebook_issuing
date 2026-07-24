@@ -115,3 +115,68 @@ export type KohaDigitalRequestResult =
       message: string;
       retryable: boolean;
     };
+
+export type KohaDigitalLoanStatus =
+  | "ACTIVE"
+  | "RENEWAL_PENDING"
+  | "RETURNED"
+  | "EXPIRED"
+  | "REVOKED";
+
+export interface KohaDigitalLoan {
+  loan_id: number;
+  request_id: number;
+  portal_request_id: string;
+  patron_id: number;
+  biblio_id: number;
+  status: KohaDigitalLoanStatus;
+  started_at: string;
+  due_at: string;
+  returned_at: string | null;
+  revoked_at: string | null;
+  expired_at: string | null;
+  renewal_count: number;
+  row_version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface KohaDigitalLoanListResponse {
+  loans: KohaDigitalLoan[];
+  pagination: {
+    page: number;
+    per_page: number;
+    total: number;
+    total_pages: number;
+  };
+}
+
+export interface KohaDigitalLoanListCommand {
+  patronId: number;
+  page: number;
+  perPage: number;
+  correlationId: string;
+}
+
+export type KohaDigitalLoanListErrorCode =
+  | "INVALID_INPUT"
+  | "AUTHENTICATION_REQUIRED"
+  | "SERVICE_ACCOUNT_NOT_AUTHORIZED"
+  | "DIGITAL_CIRCULATION_UNAVAILABLE"
+  | "INTERNAL_ERROR"
+  | "INVALID_UPSTREAM_RESPONSE"
+  | "NETWORK_ERROR";
+
+export type KohaDigitalLoanListResult =
+  | {
+      ok: true;
+      httpStatus: 200;
+      response: KohaDigitalLoanListResponse;
+    }
+  | {
+      ok: false;
+      httpStatus: number | null;
+      code: KohaDigitalLoanListErrorCode;
+      message: string;
+      retryable: boolean;
+    };

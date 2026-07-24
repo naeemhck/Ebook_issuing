@@ -541,8 +541,10 @@ describe("KohaBackedEbookRequestService security and scope", () => {
   it("does not add a plugin request field or integration reference to Prisma or React", () => {
     const schema = readFileSync(new URL("../../prisma/schema.prisma", import.meta.url), "utf8");
     const app = readFileSync(new URL("../../src/App.tsx", import.meta.url), "utf8");
-    expect(schema).toContain("id                         String             @id @default(uuid())");
-    expect(schema).not.toMatch(/pluginRequestId|plugin_request_id|kohaRequestId|koha_request_id/);
+    const requestModel = schema.match(/model EbookAccessRequest \{[\s\S]*?\n\}/)?.[0] ?? "";
+    // Request shadows keep portal_request_id as EbookAccessRequest.id. Loan-shadow fields may exist on EbookIssue.
+    expect(requestModel).toContain("id                         String             @id @default(uuid())");
+    expect(requestModel).not.toMatch(/pluginRequestId|plugin_request_id|kohaRequestId|koha_request_id|pluginLoanId|rowVersion/);
     expect(app).not.toContain("KohaBackedEbookRequestService");
   });
 });

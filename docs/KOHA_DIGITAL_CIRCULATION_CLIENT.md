@@ -19,8 +19,13 @@ request persistence in this unit.
 
 ```dotenv
 DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED=false
+DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED=false
 KOHA_DIGITAL_CIRCULATION_REQUEST_PATH=/contrib/jzl-digital-circulation/requests
+KOHA_DIGITAL_CIRCULATION_PATRON_LOANS_PATH=/contrib/jzl-digital-circulation/patrons/{patronId}/loans
 ```
+
+Loan synchronization uses `listPatronDigitalLoans` from the same client and OAuth
+stack. See `docs/PHASE3B_PORTAL_LOAN_SYNC_FOUNDATION.md`.
 
 `KOHA_API_URL` already includes the Koha `/api/v1` base in this project.
 Consequently, the configured relative path produces the full endpoint:

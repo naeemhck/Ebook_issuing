@@ -1,4 +1,4 @@
-import { AccessEventType, AccessResult, AuditAction, EbookStatus, IssueStatus, Prisma } from "@prisma/client";
+import { AccessEventType, AccessResult, AuditAction, EbookStatus, IssueAuthority, IssueStatus, Prisma } from "@prisma/client";
 import { prisma } from "../db/prisma.js";
 import type { LoanRecord, MappingValidator } from "./loanLifecycleService.js";
 
@@ -116,6 +116,10 @@ export const adminLoanRepository: AdminLoanRepository = {
         await tx.adminAuditLog.create({ data: { actorUsername: actor, action: AuditAction.ISSUE_REVOKED, entityType: "EbookIssue", entityId: id, details: { result: "DENIED", reason: "NOT_FOUND" } } });
         return { kind: "not_found" as const };
       }
+      if (current.authority === IssueAuthority.KOHA_PLUGIN) {
+        await tx.adminAuditLog.create({ data: { actorUsername: actor, action: AuditAction.ISSUE_REVOKED, entityType: "EbookIssue", entityId: id, details: { result: "DENIED", reason: "PLUGIN_AUTHORITY" } } });
+        return { kind: "not_allowed" as const, loan: current as AdminLoanRecord, reason: "Plugin-authoritative loans cannot be revoked by the portal." };
+      }
       if (current.status === IssueStatus.REVOKED || current.revokedAt) {
         await tx.adminAuditLog.create({ data: { actorUsername: actor, action: AuditAction.ISSUE_REVOKED, entityType: "EbookIssue", entityId: id, details: { result: "ALLOWED", idempotent: true } } });
         return { kind: "unchanged" as const, loan: current as AdminLoanRecord };
@@ -139,6 +143,10 @@ export const adminLoanRepository: AdminLoanRepository = {
       if (!current) {
         await tx.adminAuditLog.create({ data: { actorUsername: actor, action: AuditAction.ISSUE_RESTORED, entityType: "EbookIssue", entityId: id, details: { result: "DENIED", reason: "NOT_FOUND" } } });
         return { kind: "not_found" as const };
+      }
+      if (current.authority === IssueAuthority.KOHA_PLUGIN) {
+        await tx.adminAuditLog.create({ data: { actorUsername: actor, action: AuditAction.ISSUE_RESTORED, entityType: "EbookIssue", entityId: id, details: { result: "DENIED", reason: "PLUGIN_AUTHORITY" } } });
+        return { kind: "not_allowed" as const, loan: current as AdminLoanRecord, reason: "Plugin-authoritative loans cannot be restored by the portal." };
       }
       if (current.status !== IssueStatus.REVOKED || !current.revokedAt || current.returnedAt || current.expiresAt <= now || current.kohaPatronId <= 0 || current.ebook.status !== EbookStatus.ACTIVE) {
         await tx.adminAuditLog.create({ data: { actorUsername: actor, action: AuditAction.ISSUE_RESTORED, entityType: "EbookIssue", entityId: id, details: { result: "DENIED", reason: "RESTORE_RULES_FAILED" } } });

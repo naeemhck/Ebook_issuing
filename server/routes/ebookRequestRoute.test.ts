@@ -429,7 +429,9 @@ describe("request-route integration scope", () => {
   it("does not import route integration into React or alter the Prisma contract", () => {
     const app = readFileSync(new URL("../../src/App.tsx", import.meta.url), "utf8");
     const schema = readFileSync(new URL("../../prisma/schema.prisma", import.meta.url), "utf8");
+    const requestModel = schema.match(/model EbookAccessRequest \{[\s\S]*?\n\}/)?.[0] ?? "";
     expect(app).not.toMatch(/ebookRequestRoute|KohaBackedEbookRequest/);
-    expect(schema).not.toMatch(/pluginRequestId|plugin_request_id|kohaRequestId|koha_request_id/);
+    // Request-shadow contract remains id-as-portal_request_id; EbookIssue may hold plugin loan shadow fields.
+    expect(requestModel).not.toMatch(/pluginRequestId|plugin_request_id|kohaRequestId|koha_request_id|pluginLoanId|rowVersion/);
   });
 });

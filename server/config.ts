@@ -41,7 +41,11 @@ const schema = z.object({
   ,KOHA_EBOOK_METADATA_PATH: z.string().startsWith("/").default("/contrib/ebookcontent/ebooks/{biblioId}/metadata")
   ,KOHA_EBOOK_CONTENT_PATH: z.string().startsWith("/").default("/contrib/ebookcontent/ebooks/{biblioId}/content")
   ,DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED: booleanValue.default("false")
+  ,DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED: booleanValue.default("false")
   ,KOHA_DIGITAL_CIRCULATION_REQUEST_PATH: kohaRelativePath.default("/contrib/jzl-digital-circulation/requests")
+  ,KOHA_DIGITAL_CIRCULATION_PATRON_LOANS_PATH: kohaRelativePath
+    .refine(value => value.includes("{patronId}"), "must include {patronId}")
+    .default("/contrib/jzl-digital-circulation/patrons/{patronId}/loans")
   ,KOHA_FILE_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(30000)
   ,KOHA_ALLOWED_UPLOAD_CATEGORY: z.string().min(1).default("EBOOK_PDF")
   ,KOHA_OAUTH_REFRESH_SKEW_SECONDS: z.coerce.number().int().min(0).default(60)
@@ -64,7 +68,10 @@ export type AppConfig = {
   sessionTableName: string; issueExpiryJobEnabled: boolean; issueExpiryJobIntervalMs: number; legacyDataFile: string;
   pdfReaderIdleTimeoutMs?: number; pdfWatermarkEnabled?: boolean;
   kohaOauthTokenPath: string; kohaEbookMetadataPath: string; kohaEbookContentPath: string;
-  digitalCirculationPluginRequestsEnabled: boolean; kohaDigitalCirculationRequestPath: string;
+  digitalCirculationPluginRequestsEnabled: boolean;
+  digitalCirculationPluginLoansEnabled: boolean;
+  kohaDigitalCirculationRequestPath: string;
+  kohaDigitalCirculationPatronLoansPath: string;
   kohaFileRequestTimeoutMs: number; kohaAllowedUploadCategory: string; kohaOauthRefreshSkewSeconds: number;
 };
 
@@ -93,7 +100,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     kohaOauthTokenPath: value.KOHA_OAUTH_TOKEN_PATH,
     kohaEbookMetadataPath: value.KOHA_EBOOK_METADATA_PATH, kohaEbookContentPath: value.KOHA_EBOOK_CONTENT_PATH,
     digitalCirculationPluginRequestsEnabled: value.DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED,
+    digitalCirculationPluginLoansEnabled: value.DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED,
     kohaDigitalCirculationRequestPath: value.KOHA_DIGITAL_CIRCULATION_REQUEST_PATH,
+    kohaDigitalCirculationPatronLoansPath: value.KOHA_DIGITAL_CIRCULATION_PATRON_LOANS_PATH,
     kohaFileRequestTimeoutMs: value.KOHA_FILE_REQUEST_TIMEOUT_MS, kohaAllowedUploadCategory: value.KOHA_ALLOWED_UPLOAD_CATEGORY,
     kohaOauthRefreshSkewSeconds: value.KOHA_OAUTH_REFRESH_SKEW_SECONDS
   };

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { canOpenLoan, groupLoans, readerActionLabel, readingStatusLabel, remainingTimeLabel } from "./MyEbooks";
 import type { MyEbookLoan } from "../types";
 
-function loan(status: MyEbookLoan["status"], id = status): MyEbookLoan {
+function loan(status: MyEbookLoan["status"], id: string = status): MyEbookLoan {
   return {
     loan_id: id,
     ebook_id: `ebook-${id}`,
@@ -30,9 +30,13 @@ describe("My eBooks presentation", () => {
   });
 
   it("shows concise, deterministic remaining-time labels", () => {
-    expect(remainingTimeLabel("2026-07-16T23:00:00.000Z", new Date("2026-07-16T12:00:00.000Z"))).toBe("Expires today");
-    expect(remainingTimeLabel("2026-07-18T12:00:00.000Z", new Date("2026-07-16T12:00:00.000Z"))).toBe("2 days remaining");
-    expect(remainingTimeLabel("2026-07-15T12:00:00.000Z", new Date("2026-07-16T12:00:00.000Z"))).toBe("Expired");
+    const now = new Date(2026, 6, 16, 12, 0, 0, 0);
+    const expiresToday = new Date(2026, 6, 16, 23, 0, 0, 0);
+    const inTwoDays = new Date(2026, 6, 18, 12, 0, 0, 0);
+    const alreadyDue = new Date(2026, 6, 15, 12, 0, 0, 0);
+    expect(remainingTimeLabel(expiresToday.toISOString(), now)).toBe("Expires today");
+    expect(remainingTimeLabel(inTwoDays.toISOString(), now)).toBe("2 days remaining");
+    expect(remainingTimeLabel(alreadyDue.toISOString(), now)).toBe("Expired");
   });
 
   it("exposes reader actions only for active readable loans", () => {
@@ -41,6 +45,11 @@ describe("My eBooks presentation", () => {
     expect(readerActionLabel(active)).toBe("Read");
     expect(canOpenLoan(loan("expired"))).toBe(false);
     expect(canOpenLoan(loan("returned"))).toBe(false);
+  });
+
+  it("keeps plugin shadows non-openable even when status is active", () => {
+    const pluginShadow = { ...loan("active", "plugin-shadow"), can_read: false, remaining_seconds: 0 };
+    expect(canOpenLoan(pluginShadow)).toBe(false);
   });
 
   it("displays PostgreSQL progress consistently", () => {

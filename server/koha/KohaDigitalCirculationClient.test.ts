@@ -31,7 +31,9 @@ const config = {
   kohaEbookMetadataPath: "/contrib/ebookcontent/ebooks/{biblioId}/metadata",
   kohaEbookContentPath: "/contrib/ebookcontent/ebooks/{biblioId}/content",
   digitalCirculationPluginRequestsEnabled: false,
+  digitalCirculationPluginLoansEnabled: false,
   kohaDigitalCirculationRequestPath: "/contrib/jzl-digital-circulation/requests",
+  kohaDigitalCirculationPatronLoansPath: "/contrib/jzl-digital-circulation/patrons/{patronId}/loans",
   kohaFileRequestTimeoutMs: 30000,
   kohaAllowedUploadCategory: "EBOOK_PDF",
   kohaOauthRefreshSkewSeconds: 60,
@@ -345,16 +347,195 @@ describe("error normalization and OAuth refresh", () => {
 });
 
 describe("request authority integration scope", () => {
-  it("permits the client only through the intentional request factory boundary", () => {
+  it("keeps request creation behind the factory and loan sync behind the My Loans path", () => {
     const server = readFileSync(new URL("../../server.ts", import.meta.url), "utf8");
     const service = readFileSync(new URL("../services/ebookRequestService.ts", import.meta.url), "utf8");
     const route = readFileSync(new URL("../routes/ebookRequestRoute.ts", import.meta.url), "utf8");
     const factory = readFileSync(new URL("../services/kohaBackedEbookRequestFactory.ts", import.meta.url), "utf8");
+    const sync = readFileSync(new URL("../services/digitalLoanSyncService.ts", import.meta.url), "utf8");
     expect(server).toContain('app.post("/api/ebook-requests",requirePatron,createRequest)');
     expect(server).toContain("requestLegacy:requestEbook");
-    expect(server).not.toContain("KohaDigitalCirculationClient");
+    expect(server).toContain("syncAuthoritativeLoansForPatron");
+    expect(server).toContain("new KohaDigitalCirculationClient");
     expect(service).not.toContain("KohaDigitalCirculationClient");
     expect(route).not.toContain("KohaDigitalCirculationClient");
     expect(factory).toContain("new KohaDigitalCirculationClient");
+    expect(sync).toContain("listPatronDigitalLoans");
+  });
+});
+
+const loanCommand = {
+  patronId: 50,
+  page: 1,
+  perPage: 100,
+  correlationId: "85081fac-0e50-48b1-ba96-fe2871974ae2",
+};
+
+function sampleLoan(overrides: Record<string, unknown> = {}) {
+  return {
+    loan_id: 1,
+    request_id: 7,
+    portal_request_id: "3e5e9b3c-6e6d-4219-ab4c-71a316c663b1",
+    patron_id: 50,
+    biblio_id: 1,
+    status: "ACTIVE",
+    started_at: "2026-07-24T17:27:14Z",
+    due_at: "2026-08-07T17:27:14Z",
+    returned_at: null,
+    revoked_at: null,
+    expired_at: null,
+    renewal_count: 0,
+    row_version: 1,
+    created_at: "2026-07-24T17:27:14Z",
+    updated_at: "2026-07-24T17:27:14Z",
+    ...overrides,
+  };
+}
+
+function loanList(loans = [sampleLoan()], pagination = { page: 1, per_page: 100, total: 1, total_pages: 1 }) {
+  return { loans, pagination };
+}
+
+describe("listPatronDigitalLoans request construction", () => {
+  it("GETs the exact patron loans path with page and per_page", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(json(loanList()));
+    const { client, tokenClient } = setup();
+    await expect(client.listPatronDigitalLoans(loanCommand)).resolves.toMatchObject({ ok: true });
+    expect(tokenClient.getServiceAccessToken).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toBe("http://koha.test/api/v1/contrib/jzl-digital-circulation/patrons/50/loans?page=1&per_page=100");
+    expect(init?.method).toBe("GET");
+    expect(init?.body).toBeUndefined();
+    expect(init?.headers).toMatchObject({
+      Accept: "application/json",
+      Authorization: "Bearer service-token",
+      "X-Correlation-ID": loanCommand.correlationId,
+    });
+    expect(init?.headers).not.toHaveProperty("Cookie");
+    expect(init?.headers).not.toHaveProperty("Content-Type");
+    expect(String(init?.headers)).not.toMatch(/session|password|client_secret/i);
+  });
+
+  it("URL-encodes the patron ID path segment", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(json(loanList([sampleLoan({ patron_id: 99 })], {
+      page: 1, per_page: 20, total: 1, total_pages: 1,
+    })));
+    await setup().client.listPatronDigitalLoans({ ...loanCommand, patronId: 99, perPage: 20 });
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/patrons/99/loans?");
+  });
+
+  it.each([
+    ["zero patron", { ...loanCommand, patronId: 0 }],
+    ["per_page above 100", { ...loanCommand, perPage: 101 }],
+    ["malformed correlation", { ...loanCommand, correlationId: "nope" }],
+    ["extra field", { ...loanCommand, actorId: 53 }],
+  ])("rejects %s before network access", async (_label, invalid) => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    const { client, tokenClient } = setup();
+    await expect(client.listPatronDigitalLoans(invalid as typeof loanCommand)).resolves.toMatchObject({
+      ok: false,
+      code: "INVALID_INPUT",
+      httpStatus: null,
+    });
+    expect(tokenClient.getServiceAccessToken).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("listPatronDigitalLoans success and schema", () => {
+  it("accepts a strict valid envelope", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(json(loanList()));
+    const result = await setup().client.listPatronDigitalLoans(loanCommand);
+    expect(result).toMatchObject({ ok: true, httpStatus: 200 });
+    if (!result.ok) throw new Error("expected success");
+    expect(result.response.loans[0].loan_id).toBe(1);
+  });
+
+  it.each([
+    ["unknown loan field", loanList([sampleLoan({ secret: "x" })])],
+    ["unknown pagination field", { loans: [sampleLoan()], pagination: { page: 1, per_page: 100, total: 1, total_pages: 1, extra: 1 } }],
+    ["due_at not after started_at", loanList([sampleLoan({ due_at: "2026-07-24T17:27:14Z" })])],
+    ["invalid status", loanList([sampleLoan({ status: "PENDING" })])],
+    ["page mismatch", loanList([sampleLoan()], { page: 2, per_page: 100, total: 1, total_pages: 1 })],
+    ["patron mismatch", loanList([sampleLoan({ patron_id: 99 })])],
+    ["malformed JSON", "{broken"],
+    ["non-json content type", new Response(JSON.stringify(loanList()), { status: 200, headers: { "Content-Type": "text/plain" } })],
+  ])("rejects %s", async (_label, body) => {
+    const response = body instanceof Response
+      ? body
+      : typeof body === "string"
+        ? new Response(body, { status: 200, headers: { "Content-Type": "application/json" } })
+        : json(body);
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(response);
+    await expect(setup().client.listPatronDigitalLoans(loanCommand)).resolves.toMatchObject({
+      ok: false,
+      code: "INVALID_UPSTREAM_RESPONSE",
+    });
+  });
+});
+
+describe("listPatronDigitalLoans errors and OAuth refresh", () => {
+  it.each([
+    [400, "INVALID_INPUT", false],
+    [403, "SERVICE_ACCOUNT_NOT_AUTHORIZED", false],
+    [500, "INTERNAL_ERROR", true],
+    [503, "DIGITAL_CIRCULATION_UNAVAILABLE", true],
+  ] as const)("maps HTTP %i %s", async (status, code, retryable) => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ error: { code, message: "Safe." } }, status));
+    await expect(setup().client.listPatronDigitalLoans(loanCommand)).resolves.toEqual({
+      ok: false,
+      httpStatus: status,
+      code,
+      message: "Safe.",
+      retryable,
+    });
+  });
+
+  it("clears the token and retries once after 401", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(json({ error: { code: "AUTHENTICATION_REQUIRED", message: "Expired." } }, 401))
+      .mockResolvedValueOnce(json(loanList()));
+    const { client, tokenClient } = setup();
+    tokenClient.getServiceAccessToken
+      .mockResolvedValueOnce("expired-token")
+      .mockResolvedValueOnce("fresh-token");
+    await expect(client.listPatronDigitalLoans(loanCommand)).resolves.toMatchObject({ ok: true });
+    expect(tokenClient.clearServiceAccessToken).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("fails closed after a second 401", async () => {
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(json({ error: { code: "AUTHENTICATION_REQUIRED", message: "Expired." } }, 401))
+      .mockResolvedValueOnce(new Response("denied", { status: 401 }));
+    await expect(setup().client.listPatronDigitalLoans(loanCommand)).resolves.toEqual({
+      ok: false,
+      httpStatus: 401,
+      code: "AUTHENTICATION_REQUIRED",
+      message: "Koha authentication was rejected.",
+      retryable: false,
+    });
+  });
+
+  it.each([
+    new TypeError("offline"),
+    new DOMException("timed out", "TimeoutError"),
+  ])("normalizes transport failure", async (error) => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(error);
+    await expect(setup().client.listPatronDigitalLoans(loanCommand)).resolves.toMatchObject({
+      ok: false,
+      code: "NETWORK_ERROR",
+      retryable: true,
+    });
+  });
+
+  it("never logs tokens or secrets", async () => {
+    const log = vi.mocked(console.info);
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("transport-secret"));
+    await setup().client.listPatronDigitalLoans(loanCommand);
+    const output = JSON.stringify(log.mock.calls);
+    expect(output).toContain(loanCommand.correlationId);
+    expect(output).not.toContain("service-token");
+    expect(output).not.toContain("transport-secret");
   });
 });

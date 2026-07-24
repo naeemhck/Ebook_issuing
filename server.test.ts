@@ -10,7 +10,7 @@ const databaseTestsEnabled = !!process.env.TEST_DATABASE_URL && process.env.DATA
 const file = path.join(process.cwd(), "data-store.json");
 const original = fs.readFileSync(file, "utf8");
 const fixtureCreator = "server-integration-test";
-const config: AppConfig = { nodeEnv: "test", port: 3000, kohaApiUrl: "http://koha.test/api/v1", kohaClientId: "", kohaClientSecret: "", useSimulatedKoha: true, sessionSecret: "test-secret-at-least-sixteen", sessionCookieName: "test_session", patronVerifyPath: "/public/patrons/{patronId}/holds", patronAuthTimeoutMs: 10000, adminVerifyPath: "/patrons?_per_page=1", trustProxy: false, databaseUrl: process.env.TEST_DATABASE_URL ?? "postgresql://invalid:invalid@127.0.0.1:1/test", databasePoolMax: 2, databaseSsl: false, sessionTableName: "portal_sessions", issueExpiryJobEnabled: false, issueExpiryJobIntervalMs: 60000, legacyDataFile: "./data-store.json", kohaOauthTokenPath:"/oauth/token",kohaEbookMetadataPath:"/contrib/ebookcontent/ebooks/{biblioId}/metadata",kohaEbookContentPath:"/contrib/ebookcontent/ebooks/{biblioId}/content",digitalCirculationPluginRequestsEnabled:false,kohaDigitalCirculationRequestPath:"/contrib/jzl-digital-circulation/requests",kohaFileRequestTimeoutMs:30000,kohaAllowedUploadCategory:"EBOOK_PDF",kohaOauthRefreshSkewSeconds:60 };
+const config: AppConfig = { nodeEnv: "test", port: 3000, kohaApiUrl: "http://koha.test/api/v1", kohaClientId: "", kohaClientSecret: "", useSimulatedKoha: true, sessionSecret: "test-secret-at-least-sixteen", sessionCookieName: "test_session", patronVerifyPath: "/public/patrons/{patronId}/holds", patronAuthTimeoutMs: 10000, adminVerifyPath: "/patrons?_per_page=1", trustProxy: false, databaseUrl: process.env.TEST_DATABASE_URL ?? "postgresql://invalid:invalid@127.0.0.1:1/test", databasePoolMax: 2, databaseSsl: false, sessionTableName: "portal_sessions", issueExpiryJobEnabled: false, issueExpiryJobIntervalMs: 60000, legacyDataFile: "./data-store.json", kohaOauthTokenPath:"/oauth/token",kohaEbookMetadataPath:"/contrib/ebookcontent/ebooks/{biblioId}/metadata",kohaEbookContentPath:"/contrib/ebookcontent/ebooks/{biblioId}/content",digitalCirculationPluginRequestsEnabled:false,digitalCirculationPluginLoansEnabled:false,kohaDigitalCirculationRequestPath:"/contrib/jzl-digital-circulation/requests",kohaDigitalCirculationPatronLoansPath:"/contrib/jzl-digital-circulation/patrons/{patronId}/loans",kohaFileRequestTimeoutMs:30000,kohaAllowedUploadCategory:"EBOOK_PDF",kohaOauthRefreshSkewSeconds:60 };
 const emptyDb = () => ({ ebooks: [{ ebook_id: "eb-test", koha_biblio_id: "101", title: "Test", author: "Author", year: 2024, isbn: "x", pages: 10, file_ref: "missing.pdf", file_type: "PDF", download_allowed: false, access_policy: { issue_duration_days: 7, allowed_departments: ["All"] } }], ebook_issues: [], reading_history: [], download_logs: [], categories: [] });
 beforeEach(() => fs.writeFileSync(file, JSON.stringify(emptyDb()), "utf8"));
 const assertTestDatabase = () => {
@@ -77,6 +77,64 @@ describe("secure authentication", () => {
   it("never exposes the client secret", async () => { const app = await createApp(config); const res = await (await librarian(app)).get("/api/admin/config/status").expect(200); expect(JSON.stringify(res.body)).not.toContain("kohaClientSecret"); });
   it("rejects spoofed identity fields during issue creation", async () => { const app = await createApp(config); await (await patron(app)).post("/api/issues").send({ ebook_id: "eb-test", koha_patron_id: "victim" }).expect(400); });
   it("requires a patron session for the My eBooks loan list", async () => { const app = await createApp(config); await request(app).get("/api/loans/my").expect(401); });
+  it("keeps My Loans local when plugin loan sync is disabled", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    const app = await createApp({ ...config, digitalCirculationPluginLoansEnabled: false });
+    const agent = await patron(app);
+    const response = await agent.get("/api/loans/my").expect(200);
+    expect(response.body).toEqual({ loans: expect.any(Array) });
+    expect(JSON.stringify(response.body)).not.toMatch(/pluginLoanId|authority|rowVersion/i);
+    expect(fetchMock.mock.calls.some(call => String(call[0]).includes("jzl-digital-circulation"))).toBe(false);
+  });
+  it.skipIf(!databaseTestsEnabled)("synchronizes authoritative loans when the feature flag is enabled", async () => {
+    const portalRequestId = "3e5e9b3c-6e6d-4219-ab4c-71a316c663b1";
+    const biblioId = 910100;
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      loans: [{
+        loan_id: 1, request_id: 7, portal_request_id: portalRequestId, patron_id: 1, biblio_id: biblioId,
+        status: "ACTIVE", started_at: "2026-07-24T17:27:14.000Z", due_at: "2026-08-07T17:27:14.000Z",
+        returned_at: null, revoked_at: null, expired_at: null, renewal_count: 0, row_version: 1,
+        created_at: "2026-07-24T17:27:14.000Z", updated_at: "2026-07-24T17:27:14.000Z",
+      }],
+      pagination: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    const { ebookId } = await seedDatabaseEbook("plugin-sync", biblioId);
+    await prisma.ebookAccessRequest.create({
+      data: {
+        id: portalRequestId,
+        ebookId,
+        kohaPatronId: 1,
+        patronCardnumberSnapshot: "student123",
+        patronNameSnapshot: "Farhan Naeem",
+        patronCategoryCodeSnapshot: "Undergraduate",
+        departmentSnapshot: "Computer Science",
+        branchCodeSnapshot: "MAIN",
+        status: "APPROVED",
+      },
+    });
+    const app = await createApp({ ...config, digitalCirculationPluginLoansEnabled: true });
+    const agent = await patron(app);
+    const response = await agent.get("/api/loans/my").expect(200);
+    expect(response.body.loans).toHaveLength(1);
+    expect(response.body.loans[0]).toMatchObject({ can_read: false, status: "active", ebook_id: ebookId });
+    expect(JSON.stringify(response.body)).not.toMatch(/pluginLoanId|authority|rowVersion|portal_request/i);
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/patrons/1/loans?");
+    const shadow = await prisma.ebookIssue.findFirst({ where: { pluginLoanId: 1 } });
+    expect(shadow?.authority).toBe("KOHA_PLUGIN");
+    const denied = await agent.post("/api/secure/request-token").send({ issue_id: shadow!.id, ebook_id: ebookId }).expect(403);
+    expect(denied.body.error.code).toBe("LOAN_ACCESS_DENIED");
+    expect((await agent.get("/api/auth/me").expect(200)).body.authenticated).toBe(true);
+  });
+  it("does not clear the patron session on upstream loan-sync failures", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      error: { code: "DIGITAL_CIRCULATION_UNAVAILABLE", message: "down" },
+    }), { status: 503, headers: { "Content-Type": "application/json" } }));
+    const app = await createApp({ ...config, digitalCirculationPluginLoansEnabled: true });
+    const agent = await patron(app);
+    const response = await agent.get("/api/loans/my").expect(503);
+    expect(response.body.error.code).toBe("DIGITAL_CIRCULATION_UNAVAILABLE");
+    expect((await agent.get("/api/auth/me").expect(200)).body).toMatchObject({ authenticated: true, user: { role: "PATRON" } });
+  });
   it("requires a patron session for a self-service return", async () => { const app = await createApp(config); await request(app).post("/api/loans/loan-1/return").expect(401); });
   it("requires a librarian session for the admin loan overview", async () => { const app = await createApp(config); await request(app).get("/api/admin/loans").expect(401); });
   it("requires a patron session to create an eBook request", async () => { const app = await createApp(config); await request(app).post("/api/ebook-requests").send({ ebook_id: "eb-test" }).expect(401); });

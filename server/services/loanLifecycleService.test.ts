@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EbookStatus, IssueStatus } from "@prisma/client";
+import { EbookStatus, IssueAuthority, IssueStatus } from "@prisma/client";
 import {
   authorizeLoanAccess,
   listPatronLoans,
@@ -20,7 +20,13 @@ function record(overrides: Partial<LoanRecord> = {}): LoanRecord {
     expiresAt: new Date("2026-07-20T12:00:00.000Z"),
     returnedAt: null,
     revokedAt: null,
+    expiredAt: null,
+    renewalCount: 0,
     status: IssueStatus.ACTIVE,
+    authority: IssueAuthority.LOCAL,
+    pluginLoanId: null,
+    pluginRequestId: null,
+    rowVersion: null,
     ebook: {
       id: "ebook-1",
       kohaBiblioId: 1,
@@ -104,5 +110,79 @@ describe("loan lifecycle service", () => {
     const fake = fakeRepository([record()]);
     await expect(returnLoan({ loanId: "loan-1", patronId: 99, now, repository: fake.repository })).rejects.toBeInstanceOf(LoanAccessError);
     await expect(returnLoan({ loanId: "missing", patronId: 53, now, repository: fake.repository })).rejects.toMatchObject({ status: 404, reason: "MISSING_LOAN" });
+  });
+
+  it("denies reader access and can_read for KOHA_PLUGIN authoritative shadows", async () => {
+    const pluginLoan = record({
+      id: "plugin-loan-1",
+      authority: IssueAuthority.KOHA_PLUGIN,
+      pluginLoanId: 1,
+      pluginRequestId: 7,
+      rowVersion: 1,
+      status: IssueStatus.ACTIVE
+    });
+    const fake = fakeRepository([pluginLoan]);
+    const loans = await listPatronLoans({ patronId: 53, now, validateMapping: async () => true, repository: fake.repository });
+    expect(loans[0]).toMatchObject({ loan_id: "plugin-loan-1", status: "active", can_read: false });
+    await expect(
+      authorizeLoanAccess({ loanId: "plugin-loan-1", patronId: 53, ebookId: "ebook-1", now, validateMapping: async () => true, repository: fake.repository })
+    ).rejects.toMatchObject({ status: 403, code: "LOAN_ACCESS_DENIED", reason: "AUTHORITATIVE_ACCESS_NOT_ENABLED" });
+    await expect(returnLoan({ loanId: "plugin-loan-1", patronId: 53, now, repository: fake.repository })).rejects.toMatchObject({
+      status: 403,
+      code: "LOAN_ACCESS_DENIED",
+      reason: "AUTHORITATIVE_ACCESS_NOT_ENABLED"
+    });
+    await expect(returnLoan({ loanId: "plugin-loan-1", patronId: 53, now, repository: fake.repository })).rejects.toMatchObject({
+      message: "You do not have access to this loan."
+    });
+    expect(fake.rows.get("plugin-loan-1")?.status).toBe(IssueStatus.ACTIVE);
+  });
+
+  it("treats RENEWAL_PENDING as non-readable without local expiry mutation", async () => {
+    const pending = record({ status: IssueStatus.RENEWAL_PENDING, authority: IssueAuthority.KOHA_PLUGIN, pluginLoanId: 2 });
+    const fake = fakeRepository([pending]);
+    const loans = await listPatronLoans({ patronId: 53, now, validateMapping: async () => true, repository: fake.repository });
+    expect(loans[0]).toMatchObject({ status: "invalid", can_read: false });
+    await expect(authorizeLoanAccess({ loanId: pending.id, patronId: 53, now, repository: fake.repository })).rejects.toMatchObject({
+      code: "LOAN_ACCESS_DENIED",
+      reason: "AUTHORITATIVE_ACCESS_NOT_ENABLED"
+    });
+  });
+
+  it.each([
+    IssueStatus.ACTIVE,
+    IssueStatus.RENEWAL_PENDING,
+    IssueStatus.RETURNED,
+    IssueStatus.EXPIRED,
+    IssueStatus.REVOKED
+  ] as const)("denies KOHA_PLUGIN %s with public LOAN_ACCESS_DENIED only", async status => {
+    const pluginLoan = record({
+      id: `plugin-${status}`,
+      authority: IssueAuthority.KOHA_PLUGIN,
+      pluginLoanId: 100 + Object.values(IssueStatus).indexOf(status),
+      status,
+      returnedAt: status === IssueStatus.RETURNED ? now : null,
+      revokedAt: status === IssueStatus.REVOKED ? now : null,
+      expiredAt: status === IssueStatus.EXPIRED ? now : null
+    });
+    const fake = fakeRepository([pluginLoan]);
+    await expect(
+      authorizeLoanAccess({
+        loanId: pluginLoan.id,
+        patronId: 53,
+        ebookId: "ebook-1",
+        now,
+        validateMapping: async () => true,
+        repository: fake.repository
+      })
+    ).rejects.toMatchObject({
+      status: 403,
+      code: "LOAN_ACCESS_DENIED",
+      reason: "AUTHORITATIVE_ACCESS_NOT_ENABLED",
+      message: "You do not have access to this loan."
+    });
+    expect(JSON.stringify({ code: "LOAN_ACCESS_DENIED", message: "You do not have access to this loan." })).not.toMatch(
+      /KOHA_PLUGIN|pluginLoanId|pluginRequestId|AUTHORITATIVE_ACCESS_NOT_ENABLED|authority/i
+    );
   });
 });
