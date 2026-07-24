@@ -1,0 +1,86 @@
+# Koha Digital Circulation request client
+
+## Purpose and current scope
+
+`server/koha/KohaDigitalCirculationClient.ts` is a server-only foundation for
+creating Koha-authoritative protected eBook requests through Digital
+Circulation plugin `0.2.0`.
+
+The client is not connected to `POST /api/ebook-requests`,
+`ebookRequestService`, any React component, or any production request flow.
+The existing PostgreSQL-backed request behavior remains authoritative until a
+later controlled integration unit.
+
+`DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED` defaults to `false`. The flag is
+strictly parsed as `true` or `false`, remains server-only, and does not switch
+request persistence in this unit.
+
+## Configuration
+
+```dotenv
+DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED=false
+KOHA_DIGITAL_CIRCULATION_REQUEST_PATH=/contrib/jzl-digital-circulation/requests
+```
+
+`KOHA_API_URL` already includes the Koha `/api/v1` base in this project.
+Consequently, the configured relative path produces the full endpoint:
+
+```text
+POST /api/v1/contrib/jzl-digital-circulation/requests
+```
+
+Absolute and protocol-relative request URLs are rejected. Hostnames, Koha
+instance names, credentials, and deployment filesystem paths are not part of
+this configuration.
+
+## Command and wire mapping
+
+Callers supply UUIDs; the low-level client never creates or changes them:
+
+```ts
+{
+  portalRequestId,
+  patronId,
+  biblioId,
+  idempotencyKey,
+  correlationId
+}
+```
+
+The JSON body contains only `portal_request_id`, `patron_id`, and `biblio_id`.
+`Idempotency-Key` and `X-Correlation-ID` are sent as headers. Actor identity is
+derived by Koha from the OAuth token and is never accepted in the command.
+
+All UUIDs and positive numeric IDs are validated before token or network
+access. Successful responses are identity-bound to the command, restricted to
+`PENDING`, and classified as `CREATED`, `IDEMPOTENT_REPLAY`, or
+`DUPLICATE_PENDING`. Contradictory flags, malformed JSON, unknown fields of
+interest, invalid timestamps, and identity mismatches fail as
+`INVALID_UPSTREAM_RESPONSE`.
+
+## OAuth, timeout, and errors
+
+The client reuses `KohaClient.getServiceAccessToken`, including its cached and
+deduplicated client-credentials token acquisition and refresh-skew behavior.
+Requests use the existing bounded Koha file-request timeout.
+
+After one upstream `401`, the client clears the shared cached token, obtains a
+new token, and retries exactly once with the identical body, portal request ID,
+idempotency key, and correlation ID. Other HTTP failures are not retried.
+
+Documented plugin errors are allowlisted and normalized. Unknown codes or
+status/code mismatches become `INVALID_UPSTREAM_RESPONSE`. Network and timeout
+failures become retryable `NETWORK_ERROR`; plugin `503` and `500` responses are
+returned as retryable normalized failures without an automatic retry.
+
+Logs contain only safe identifiers, HTTP status, normalized outcome/error code,
+and retry count. Tokens, secrets, authorization headers, raw headers,
+environment variables, database details, PDF paths, and raw transport errors
+are never logged or returned.
+
+## Next controlled integration step
+
+A later unit may add orchestration that generates UUIDs and chooses between the
+existing PostgreSQL workflow and this client under the disabled feature flag.
+That step must preserve the existing route contract, be separately tested, and
+be enabled only after controlled portal-to-Koha verification.

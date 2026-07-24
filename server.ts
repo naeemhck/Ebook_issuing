@@ -26,11 +26,12 @@ import { searchKohaEbooks } from "./server/services/catalogSearchService.js";
 import { authorizeLoanAccess, listPatronLoans, LoanAccessError, returnLoan, type LoanRecord } from "./server/services/loanLifecycleService.js";
 import { AdminLoanError, getAdminLoanDetail, listAdminLoans, restoreAdminLoan, revokeAdminLoan } from "./server/services/adminLoanService.js";
 import { approveEbookRequest, EbookRequestError, getLibrarianRequest, getPatronRequest, listLibrarianRequests, listPatronRequests, rejectEbookRequest, requestEbook } from "./server/services/ebookRequestService.js";
+import { createEbookRequestHandler } from "./server/routes/ebookRequestRoute.js";
+import { createKohaBackedEbookRequestServiceFactory } from "./server/services/kohaBackedEbookRequestFactory.js";
 
 const sendError=(res:express.Response,status:number,code:string,message:string)=>res.status(status).json({error:{code,message}});
 const login=z.object({cardnumber:z.string().trim().min(1).max(128),password:z.string().min(1).max(512)}).strict();
 const librarian=z.object({username:z.string().trim().min(1).max(128),password:z.string().min(1).max(512)}).strict();
-const ebookChoice=z.object({ebook_id:z.string().min(1)}).strict();
 const issueChoice=z.object({issue_id:z.string().min(1),ebook_id:z.string().min(1).optional()}).strict();
 const catalogSearch=z.object({q:z.string().trim().min(2).max(120).refine(value=>!/[\x00-\x1f\x7f]/.test(value),"control characters are not allowed"),page:z.coerce.number().int().min(1).max(10000).default(1),limit:z.coerce.number().int().min(1).max(25).default(12)}).strict();
 const adminDate=z.string().trim().refine(value=>!Number.isNaN(Date.parse(value)),"invalid date").transform(value=>new Date(value));
@@ -50,6 +51,7 @@ export async function createApp(config:AppConfig=loadConfig(),options:{memorySes
   const validateLoanMapping=async(loan:LoanRecord)=>{try{await kohaFiles.getMetadata(loan.ebook.kohaBiblioId);return true;}catch(error){if(error instanceof KohaError&&["KOHA_ENDPOINT_NOT_FOUND","KOHA_MAPPING_UNAVAILABLE","KOHA_METADATA_INVALID","KOHA_CONTENT_INVALID"].includes(error.code))return false;throw error;}};
   const validateAndSyncLoanMapping=async(loan:LoanRecord)=>{const metadata=await kohaFiles.getMetadata(loan.ebook.kohaBiblioId);const shadow=await syncKohaShadow(metadata);return shadow.id===loan.ebookId;};
   const validateRequestMapping=async(ebook:any)=>{try{const metadata=await kohaFiles.getMetadata(ebook.kohaBiblioId);const shadow=await syncKohaShadow(metadata);return shadow.id===ebook.id;}catch(error){if(error instanceof KohaError&&["KOHA_ENDPOINT_NOT_FOUND","KOHA_MAPPING_UNAVAILABLE","KOHA_METADATA_INVALID","KOHA_CONTENT_INVALID"].includes(error.code))return false;throw error;}};
+  const createKohaBackedRequestService=createKohaBackedEbookRequestServiceFactory({config,koha});
   app.use(helmet({contentSecurityPolicy:config.nodeEnv==="production"?undefined:false}));
   app.use(express.json({limit:"1mb"}));
   let pool:any; let store:session.Store|undefined;
@@ -77,7 +79,15 @@ export async function createApp(config:AppConfig=loadConfig(),options:{memorySes
   app.get("/api/loans/my",requirePatron,async(q,r,n)=>{try{const loans=await listPatronLoans({patronId:(q.session.user as any).kohaPatronId,validateMapping:validateLoanMapping});r.json({loans});}catch(error){console.warn("LOAN_LIST_FAILED",{code:error instanceof KohaError?error.code:error instanceof LoanAccessError?error.code:"INTERNAL"});n(error);}});
   app.post("/api/loans/:loanId/return",requirePatron,async(q,r,n)=>{try{const result=await returnLoan({loanId:q.params.loanId,patronId:(q.session.user as any).kohaPatronId});r.json({success:true,loan:result.normalized});}catch(error){n(error);}});
   app.get("/api/issues/check-active",requirePatron,async(q,r,n)=>{try{const user=q.session.user as any;const ebook=await ebookRepository.get(String(q.query.ebook_id??""));if(!ebook)return r.json({hasActive:false,ebookRegistered:false,request:null});const request=await prisma.ebookAccessRequest.findFirst({where:{ebookId:ebook.id,kohaPatronId:Number(user.kohaPatronId)},include:{ebook:true,issue:{include:{ebook:true}}},orderBy:{requestedAt:"desc"}});const issue=await prisma.ebookIssue.findFirst({where:{ebookId:ebook.id,kohaPatronId:Number(user.kohaPatronId)},orderBy:{issuedAt:"desc"}});if(!issue)return r.json({hasActive:false,ebookRegistered:true,ebook:ebookJson(ebook),request:request?ebookRequestJson(request):null});try{const access=await authorizeLoanAccess({loanId:issue.id,patronId:user.kohaPatronId,ebookId:ebook.id,validateMapping:validateLoanMapping});return r.json({hasActive:true,issue:issueJson(access.loan),ebookRegistered:true,ebook:ebookJson(ebook),request:request?ebookRequestJson(request):null});}catch(error){if(error instanceof LoanAccessError&&["RETURNED","EXPIRED","INVALID_MAPPING"].includes(error.reason))return r.json({hasActive:false,issue:issueJson(issue),ebookRegistered:true,ebook:ebookJson(ebook),request:request?ebookRequestJson(request):null});throw error;}}catch(e){n(e);}});
-  const createRequest:express.RequestHandler=async(q,r,n)=>{try{const b=ebookChoice.parse(q.body);const ebook=await ebookRepository.get(b.ebook_id);if(!ebook)throw new EbookRequestError("EBOOK_NOT_FOUND",404,"eBook is not registered.");if(!await validateRequestMapping(ebook))throw new EbookRequestError("INVALID_MAPPING",409,"The protected eBook mapping is not valid.");const result=await requestEbook(ebook.id,q.session.user as any);if(result.activeIssue)return r.status(200).json({success:true,state:"active",message:"You already have an active loan for this eBook.",issue:issueJson(result.activeIssue),request:null});return r.status(result.created?201:200).json({success:true,state:"pending",message:result.created?"Your request is pending librarian approval.":"Your existing request is still pending librarian approval.",request:ebookRequestJson(result.request)});}catch(e){n(e);}};
+  const createRequest=createEbookRequestHandler({
+    digitalCirculationPluginRequestsEnabled:config.digitalCirculationPluginRequestsEnabled,
+    getLegacyEbook:ebookRepository.get,
+    validateLegacyMapping:validateRequestMapping,
+    requestLegacy:requestEbook,
+    createKohaBackedService:createKohaBackedRequestService,
+    serializeRequest:request=>ebookRequestJson(request),
+    serializeIssue:issue=>issueJson(issue),
+  });
   app.post("/api/ebook-requests",requirePatron,createRequest);
   app.post("/api/issues",requirePatron,createRequest);
   app.get("/api/ebook-requests",requirePatron,async(q,r,n)=>{try{r.json({requests:(await listPatronRequests((q.session.user as any).kohaPatronId)).map(item=>ebookRequestJson(item))});}catch(e){n(e);}});
