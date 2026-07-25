@@ -71,6 +71,11 @@ Local expiry/return/admin revoke-restore jobs and helpers only mutate `LOCAL` ro
 - leaves `plugin_loan_id` null on legacy loans;
 - does not delete or rewrite loan identities.
 
+## Handoff
+
+For setup, environment names, and the controlled continuation workflow, see
+[`docs/TEAMMATE_HANDOFF.md`](./TEAMMATE_HANDOFF.md).
+
 ## Next unit (out of scope here)
 
 Authoritative My Loans synchronization may:

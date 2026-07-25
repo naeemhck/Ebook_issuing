@@ -2,6 +2,14 @@
 
 React 19, Vite, TypeScript, Express, Prisma, and PostgreSQL portal for Koha 26.05. Node.js 20+ and PostgreSQL 15+ are required. Koha remains the source of truth for patrons, authentication, status, categories, and bibliographic metadata. PostgreSQL stores only portal records and limited issue-time patron snapshots; PDF/EPUB files remain in protected filesystem storage.
 
+## Developer Handoff
+
+For a complete teammate continuation guide (fresh Windows setup, architecture, Prisma shadow fields, feature flags, safety rules, and the next controlled Phase 3B live sync workflow), see:
+
+[`docs/TEAMMATE_HANDOFF.md`](docs/TEAMMATE_HANDOFF.md)
+
+Related plugin repository and required release: [Koha_Digital_Circulation_Plugin](https://github.com/naeemhck/Koha_Digital_Circulation_Plugin) / [v0.2.0-rc7](https://github.com/naeemhck/Koha_Digital_Circulation_Plugin/releases/tag/v0.2.0-rc7). Active portal branch: `feature/koha-backed-request-orchestration`.
+
 ## Database setup
 
 Create separate development and test databases and roles with only the permissions they require. Copy `.env.example` to `.env`, set `DATABASE_URL` for development and `TEST_DATABASE_URL` for automated database tests, and set a strong `SESSION_SECRET`. Never point `TEST_DATABASE_URL` at development or production: database integration tests may clear test data.

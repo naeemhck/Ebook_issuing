@@ -157,3 +157,11 @@ must not clear a valid portal session.
 ## Deployment
 
 Local foundation only. No production deployment in this unit.
+
+## Handoff and next verification
+
+See [`docs/TEAMMATE_HANDOFF.md`](./TEAMMATE_HANDOFF.md) for the exact controlled
+live synchronization workflow. Live verification remains blocked until a fresh
+`EbookAccessRequest` exists in the local portal database and is correlated to a
+plugin loan created through supported Koha staff approve/issue steps. Do not
+reconstruct historical plugin request 7 with SQL.
