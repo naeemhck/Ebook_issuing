@@ -56,9 +56,20 @@ Also: `DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED=false` (request orchestration
 ## Live-data limitation
 Earlier local portal DB had zero `EbookAccessRequest` / `EbookIssue` rows and no correlation for historical plugin request 7. Do not reconstruct request 7 with SQL. Continue with a fresh portal request workflow.
 
+## Live verification adaptation (Phase 3B)
+- Outcome: `PHASE3B_PORTAL_LOAN_SYNC_LOCAL_LIVE_VERIFIED`
+- Koha host: `192.168.5.113`
+- Controlled patron: `52` (patron `50` absent on the moved host)
+- Plugin request: `8`
+- Plugin loan: `2`
+- Historical request `7` was not reconstructed
+
+## Phase 4A
+See [`docs/PHASE4A_AUTHORITATIVE_READER_ENTITLEMENT.md`](./PHASE4A_AUTHORITATIVE_READER_ENTITLEMENT.md).
+Feature flag `DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED` remains default `false` and is not live-enabled in that unit.
+
 ## Remaining
-- Controlled local live portal synchronization verification (fresh request)
-- Protected-reader entitlement
+- Controlled live enablement of protected-reader entitlement (separate unit)
 - Return workflow
 - Renewal workflow
 - Revocation workflow

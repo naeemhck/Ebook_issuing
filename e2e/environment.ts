@@ -11,6 +11,12 @@ export function createE2eEnvironment(source: NodeJS.ProcessEnv = process.env) {
     KOHA_USE_SIMULATED: "true", KOHA_API_URL: source.KOHA_API_URL || "http://koha.invalid/api/v1",
     KOHA_CLIENT_ID: "", KOHA_CLIENT_SECRET: "",
     SESSION_SECRET: "e2e-only-session-secret-32-bytes", SESSION_COOKIE_NAME: "ebook_portal_e2e_session",
-    ISSUE_EXPIRY_JOB_ENABLED: "false", PDF_STORAGE_MODE: "koha", DISABLE_HMR: "true"
+    ISSUE_EXPIRY_JOB_ENABLED: "false", PDF_STORAGE_MODE: "koha", DISABLE_HMR: "true",
+    // Force plugin flags for deterministic E2E (do not inherit live .env enablement).
+    DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED: "false",
+    DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED: "false",
+    // Reader entitlement on + simulated upstream file; production default remains false.
+    DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED: "true",
+    E2E_SIMULATED_DIGITAL_LOANS_PATH: source.E2E_SIMULATED_DIGITAL_LOANS_PATH || `${process.cwd()}/e2e/.simulated-digital-loans.json`,
   };
 }

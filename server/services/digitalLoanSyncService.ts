@@ -10,11 +10,13 @@ import {
 import { prisma } from "../db/prisma.js";
 import type { KohaDigitalCirculationClient } from "../koha/KohaDigitalCirculationClient.js";
 import type { KohaDigitalLoan, SafePatronUser } from "../koha/kohaTypes.js";
+import { authoritativeLoanDisplayEligible } from "./authoritativeReaderEntitlement.js";
 import {
   effectiveLoanStatus,
   normalizedLoan,
   type BrowserLoan,
   type LoanRecord,
+  type MappingValidator,
 } from "./loanLifecycleService.js";
 
 /** Maximum pages retrieved per synchronization (per_page=100 → up to 5,000 loans). */
@@ -46,6 +48,9 @@ type SyncDependencies = {
   randomUUID?: () => string;
   now?: Date;
   db?: typeof prisma;
+  /** When true, can_read may become true for ACTIVE authoritative loans after mapping validation. */
+  pluginReaderEnabled?: boolean;
+  validateMapping?: MappingValidator;
 };
 
 function patronNumber(value: string) {
@@ -68,8 +73,8 @@ function mapStatus(status: KohaDigitalLoan["status"]): IssueStatus {
   return status as IssueStatus;
 }
 
-function toBrowserLoan(issue: LoanRecord, now: Date): BrowserLoan {
-  return normalizedLoan(issue, effectiveLoanStatus(issue, now, true), now);
+function toBrowserLoan(issue: LoanRecord, now: Date, pluginReaderCanRead = false): BrowserLoan {
+  return normalizedLoan(issue, effectiveLoanStatus(issue, now, true), now, { pluginReaderCanRead });
 }
 
 function authoritativeEquals(existing: EbookIssue, upstream: KohaDigitalLoan, ebookId: string, patronId: number) {
@@ -337,11 +342,18 @@ export async function syncAuthoritativeLoansForPatron(
     include: { ebook: true, readingProgress: true },
   });
   const byPluginId = new Map(shadows.map(row => [row.pluginLoanId!, row]));
-  return upstreamLoans.map(loan => {
+  return Promise.all(upstreamLoans.map(async loan => {
     const shadow = byPluginId.get(loan.loan_id);
     if (!shadow || shadow.ebook.status === undefined) {
       throw new LoanSyncError("INTERNAL_ERROR", 500, "The request could not be completed.", "local_shadow_write_failed");
     }
-    return toBrowserLoan(shadow as LoanRecord, now);
-  });
+    let pluginReaderCanRead = false;
+    if (dependencies.pluginReaderEnabled && authoritativeLoanDisplayEligible(loan, now)) {
+      const mappingOk = dependencies.validateMapping
+        ? await dependencies.validateMapping(shadow as LoanRecord)
+        : false;
+      pluginReaderCanRead = mappingOk;
+    }
+    return toBrowserLoan(shadow as LoanRecord, now, pluginReaderCanRead);
+  }));
 }

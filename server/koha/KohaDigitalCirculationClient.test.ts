@@ -32,6 +32,7 @@ const config = {
   kohaEbookContentPath: "/contrib/ebookcontent/ebooks/{biblioId}/content",
   digitalCirculationPluginRequestsEnabled: false,
   digitalCirculationPluginLoansEnabled: false,
+  digitalCirculationPluginReaderEnabled: false,
   kohaDigitalCirculationRequestPath: "/contrib/jzl-digital-circulation/requests",
   kohaDigitalCirculationPatronLoansPath: "/contrib/jzl-digital-circulation/patrons/{patronId}/loans",
   kohaFileRequestTimeoutMs: 30000,

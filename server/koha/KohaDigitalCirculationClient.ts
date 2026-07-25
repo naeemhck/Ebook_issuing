@@ -190,6 +190,26 @@ export class KohaDigitalCirculationClient {
         retryable: false,
       };
     }
+    if (this.config.useSimulatedKoha) {
+      const { getSimulatedDigitalLoans, hasSimulatedDigitalLoanSource } = await import("./simulatedDigitalLoans.js");
+      if (hasSimulatedDigitalLoanSource()) {
+        const all = getSimulatedDigitalLoans(parsed.data.patronId!);
+        const page = parsed.data.page!;
+        const perPage = parsed.data.perPage!;
+        const start = (page - 1) * perPage;
+        const slice = all.slice(start, start + perPage);
+        const total = all.length;
+        const totalPages = Math.max(1, Math.ceil(total / perPage));
+        return {
+          ok: true,
+          httpStatus: 200,
+          response: {
+            loans: slice,
+            pagination: { page, per_page: perPage, total, total_pages: total === 0 ? 0 : totalPages },
+          },
+        };
+      }
+    }
     return this.sendLoanList({
       patronId: parsed.data.patronId!,
       page: parsed.data.page!,

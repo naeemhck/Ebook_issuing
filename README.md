@@ -4,9 +4,9 @@ React 19, Vite, TypeScript, Express, Prisma, and PostgreSQL portal for Koha 26.0
 
 ## Developer Handoff
 
-For a complete teammate continuation guide (fresh Windows setup, architecture, Prisma shadow fields, feature flags, safety rules, and the next controlled Phase 3B live sync workflow), see:
+For a complete teammate continuation guide (fresh Windows setup, architecture, Prisma shadow fields, feature flags, safety rules, and Phase 4A reader entitlement), see:
 
-[`docs/TEAMMATE_HANDOFF.md`](docs/TEAMMATE_HANDOFF.md)
+[`docs/TEAMMATE_HANDOFF.md`](docs/TEAMMATE_HANDOFF.md) · [`docs/PHASE4A_AUTHORITATIVE_READER_ENTITLEMENT.md`](docs/PHASE4A_AUTHORITATIVE_READER_ENTITLEMENT.md)
 
 Related plugin repository and required release: [Koha_Digital_Circulation_Plugin](https://github.com/naeemhck/Koha_Digital_Circulation_Plugin) / [v0.2.0-rc7](https://github.com/naeemhck/Koha_Digital_Circulation_Plugin/releases/tag/v0.2.0-rc7). Active portal branch: `feature/koha-backed-request-orchestration`.
 

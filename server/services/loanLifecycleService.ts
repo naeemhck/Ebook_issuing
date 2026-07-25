@@ -144,8 +144,15 @@ async function reconcileExpiry(loan: LoanRecord, now: Date, repository: LoanRepo
   return await repository.expireIssue(loan.id, now) ?? { ...loan, status: IssueStatus.EXPIRED, expiredAt: now };
 }
 
-export function normalizedLoan(loan: LoanRecord, status: LoanStatus, now: Date): BrowserLoan {
-  const canRead = status === "active" && !isPluginAuthoritativeLoan(loan);
+export function normalizedLoan(
+  loan: LoanRecord,
+  status: LoanStatus,
+  now: Date,
+  options?: { pluginReaderCanRead?: boolean },
+): BrowserLoan {
+  const canRead = isPluginAuthoritativeLoan(loan)
+    ? status === "active" && options?.pluginReaderCanRead === true
+    : status === "active";
   return {
     loan_id: loan.id,
     ebook_id: loan.ebookId,
@@ -168,7 +175,20 @@ export function normalizedLoan(loan: LoanRecord, status: LoanStatus, now: Date):
   };
 }
 
-export async function listPatronLoans(input: { patronId: string | number; now?: Date; validateMapping: MappingValidator; repository?: LoanRepository }) {
+export async function listPatronLoans(input: {
+  patronId: string | number;
+  now?: Date;
+  validateMapping: MappingValidator;
+  repository?: LoanRepository;
+  /** When true, KOHA_PLUGIN can_read may become true only via verifyPluginEntitlement. */
+  pluginReaderEnabled?: boolean;
+  /**
+   * Freshness boundary when loans sync is disabled: each plugin shadow may be
+   * checked with a dedicated authoritative verification callback.
+   * Upstream 503 should throw so My Loans surfaces a retryable error.
+   */
+  verifyPluginEntitlement?: (loan: LoanRecord) => Promise<boolean>;
+}) {
   const repository = input.repository ?? loanRepository;
   const patronId = patronNumber(input.patronId);
   const now = input.now ?? new Date();
@@ -180,11 +200,39 @@ export async function listPatronLoans(input: { patronId: string | number; now?: 
       mappingValid = await input.validateMapping(loan);
       if (!mappingValid) console.warn("LOAN_MAPPING_INVALID", { loanId: loan.id });
     }
-    return normalizedLoan(loan, effectiveLoanStatus(loan, now, mappingValid), now);
+    const status = effectiveLoanStatus(loan, now, mappingValid);
+    if (isPluginAuthoritativeLoan(loan)) {
+      let pluginReaderCanRead = false;
+      if (input.pluginReaderEnabled && status === "active" && input.verifyPluginEntitlement) {
+        pluginReaderCanRead = await input.verifyPluginEntitlement(loan);
+      }
+      return normalizedLoan(loan, status, now, { pluginReaderCanRead });
+    }
+    return normalizedLoan(loan, status, now);
   }));
 }
 
-export async function authorizeLoanAccess(input: { loanId: string; patronId: string | number; ebookId?: string; now?: Date; validateMapping?: MappingValidator; repository?: LoanRepository }) {
+export async function authorizeLoanAccess(input: {
+  loanId: string;
+  patronId: string | number;
+  ebookId?: string;
+  now?: Date;
+  validateMapping?: MappingValidator;
+  repository?: LoanRepository;
+  pluginReaderEnabled?: boolean;
+  /** Opaque proof from verifyAuthoritativeReaderEntitlement; never accept browser-forged objects. */
+  verifiedEntitlement?: {
+    localLoanId: string;
+    patronId: number;
+    ebookId: string;
+    pluginLoanId: number;
+    authoritativeRowVersion: number;
+  };
+  assertVerifiedEntitlement?: (
+    value: unknown,
+    expected: { localLoanId: string; patronId: number; ebookId?: string },
+  ) => void;
+}) {
   const repository = input.repository ?? loanRepository;
   const patronId = patronNumber(input.patronId);
   const now = input.now ?? new Date();
@@ -195,13 +243,34 @@ export async function authorizeLoanAccess(input: { loanId: string; patronId: str
     throw new LoanAccessError("ISSUE_NOT_OWNED", 403, "You do not have access to this loan.", "WRONG_PATRON");
   }
   if (isPluginAuthoritativeLoan(found)) {
-    console.warn("LOAN_ACCESS_DENIED", { reason: PUBLIC_PLUGIN_ACCESS_DENIAL.reason, loanId: found.id });
-    throw new LoanAccessError(
-      PUBLIC_PLUGIN_ACCESS_DENIAL.code,
-      PUBLIC_PLUGIN_ACCESS_DENIAL.status,
-      PUBLIC_PLUGIN_ACCESS_DENIAL.message,
-      PUBLIC_PLUGIN_ACCESS_DENIAL.reason
-    );
+    if (!input.pluginReaderEnabled) {
+      console.warn("LOAN_ACCESS_DENIED", { reason: PUBLIC_PLUGIN_ACCESS_DENIAL.reason, loanId: found.id });
+      throw new LoanAccessError(
+        PUBLIC_PLUGIN_ACCESS_DENIAL.code,
+        PUBLIC_PLUGIN_ACCESS_DENIAL.status,
+        PUBLIC_PLUGIN_ACCESS_DENIAL.message,
+        PUBLIC_PLUGIN_ACCESS_DENIAL.reason
+      );
+    }
+    if (!input.assertVerifiedEntitlement) {
+      console.warn("LOAN_ACCESS_DENIED", { reason: PUBLIC_PLUGIN_ACCESS_DENIAL.reason, loanId: found.id });
+      throw new LoanAccessError(
+        PUBLIC_PLUGIN_ACCESS_DENIAL.code,
+        PUBLIC_PLUGIN_ACCESS_DENIAL.status,
+        PUBLIC_PLUGIN_ACCESS_DENIAL.message,
+        PUBLIC_PLUGIN_ACCESS_DENIAL.reason
+      );
+    }
+    input.assertVerifiedEntitlement(input.verifiedEntitlement, {
+      localLoanId: found.id,
+      patronId,
+      ebookId: input.ebookId ?? found.ebookId,
+    });
+    if (input.ebookId && input.ebookId !== found.ebookId) {
+      throw new LoanAccessError("ISSUE_EBOOK_MISMATCH", 403, "You do not have access to this eBook.", "INVALID_MAPPING");
+    }
+    // Plugin access is governed solely by the verified entitlement; local status is not enough.
+    return { allowed: true as const, reason: "ACTIVE" as const, loan: found };
   }
   const loan = await reconcileExpiry(found, now, repository);
   if (input.ebookId && input.ebookId !== loan.ebookId) throw new LoanAccessError("ISSUE_EBOOK_MISMATCH", 403, "You do not have access to this eBook.", "INVALID_MAPPING");

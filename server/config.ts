@@ -42,6 +42,7 @@ const schema = z.object({
   ,KOHA_EBOOK_CONTENT_PATH: z.string().startsWith("/").default("/contrib/ebookcontent/ebooks/{biblioId}/content")
   ,DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED: booleanValue.default("false")
   ,DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED: booleanValue.default("false")
+  ,DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED: booleanValue.default("false")
   ,KOHA_DIGITAL_CIRCULATION_REQUEST_PATH: kohaRelativePath.default("/contrib/jzl-digital-circulation/requests")
   ,KOHA_DIGITAL_CIRCULATION_PATRON_LOANS_PATH: kohaRelativePath
     .refine(value => value.includes("{patronId}"), "must include {patronId}")
@@ -70,6 +71,7 @@ export type AppConfig = {
   kohaOauthTokenPath: string; kohaEbookMetadataPath: string; kohaEbookContentPath: string;
   digitalCirculationPluginRequestsEnabled: boolean;
   digitalCirculationPluginLoansEnabled: boolean;
+  digitalCirculationPluginReaderEnabled: boolean;
   kohaDigitalCirculationRequestPath: string;
   kohaDigitalCirculationPatronLoansPath: string;
   kohaFileRequestTimeoutMs: number; kohaAllowedUploadCategory: string; kohaOauthRefreshSkewSeconds: number;
@@ -101,6 +103,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     kohaEbookMetadataPath: value.KOHA_EBOOK_METADATA_PATH, kohaEbookContentPath: value.KOHA_EBOOK_CONTENT_PATH,
     digitalCirculationPluginRequestsEnabled: value.DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED,
     digitalCirculationPluginLoansEnabled: value.DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED,
+    digitalCirculationPluginReaderEnabled: value.DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED,
     kohaDigitalCirculationRequestPath: value.KOHA_DIGITAL_CIRCULATION_REQUEST_PATH,
     kohaDigitalCirculationPatronLoansPath: value.KOHA_DIGITAL_CIRCULATION_PATRON_LOANS_PATH,
     kohaFileRequestTimeoutMs: value.KOHA_FILE_REQUEST_TIMEOUT_MS, kohaAllowedUploadCategory: value.KOHA_ALLOWED_UPLOAD_CATEGORY,

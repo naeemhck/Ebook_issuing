@@ -58,7 +58,7 @@ RC7 is the required Digital Circulation plugin KPZ for controlled live work with
 - **PDF.js reader**: Vite-bundled worker; loads `/api/reader/:issueId/document` with session cookie plus in-memory reader bearer token.
 - **Request orchestration**: portal creates `EbookAccessRequest`, then calls plugin `POST /requests` with `portal_request_id = EbookAccessRequest.id`.
 - **Authoritative plugin loan synchronization**: when enabled, My Loans syncs from plugin `GET /patrons/{patron_id}/loans` into `KOHA_PLUGIN` shadows.
-- **Local reader-access isolation**: `KOHA_PLUGIN` rows are display/reconciliation only until a later entitlement unit.
+- **Authoritative reader entitlement (Phase 4A)**: when `DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED=true`, KOHA_PLUGIN reader access requires fresh plugin loan-read verification and an opaque server-side entitlement proof. Default remains `false`.
 
 ---
 
@@ -72,9 +72,10 @@ RC7 is the required Digital Circulation plugin KPZ for controlled live work with
 | Request correlation | `EbookAccessRequest.id` **equals** plugin `portal_request_id` (UUID). |
 | Biblio match | `Ebook.kohaBiblioId` must match the plugin loan `biblio_id`. |
 | Loan identity | `pluginLoanId` is the unique authoritative loan identity for shadows. |
-| KOHA_PLUGIN semantics | Display/reconciliation records only; do not grant reader access. |
+| KOHA_PLUGIN semantics | Display/reconciliation until Phase 4A entitlement verifies fresh authoritative ACTIVE access. |
 | Public denial | HTTP `403` / `LOAN_ACCESS_DENIED` |
-| Internal diagnostic | `AUTHORITATIVE_ACCESS_NOT_ENABLED` (never exposed to the browser) |
+| Internal diagnostic | `AUTHORITATIVE_ACCESS_NOT_ENABLED` when reader flag is false (never exposed to the browser) |
+| Reader flag | `DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED` default `false`; independent of loans sync |
 
 ---
 
@@ -94,8 +95,9 @@ RC7 is the required Digital Circulation plugin KPZ for controlled live work with
 - Transactional synchronization
 - Idempotent plugin-shadow reconciliation by `pluginLoanId`
 - Feature-flagged My Loans integration (`DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED`, default `false`)
+- Phase 4A authoritative protected-reader entitlement foundation (`DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED`, default `false`) — see `docs/PHASE4A_AUTHORITATIVE_READER_ENTITLEMENT.md`
 
-Not implemented yet: protected-reader entitlement for KOHA_PLUGIN, portal return/renew/revoke submission, expiry write-back, production portal service architecture.
+Not implemented yet: live enablement of plugin reader entitlement, portal return/renew/revoke submission, expiry write-back, production portal service architecture.
 
 ---
 
@@ -385,10 +387,12 @@ Therefore live sync could not be completed against that empty portal database. P
 - Do not put OAuth or Koha calls in the browser
 - Do not commit secrets, `.env`, dumps, or backups
 - Do not auto-link loans by patron+biblio alone
-- Do not grant reader access for `KOHA_PLUGIN` rows
-- Do not fall back to stale local My Loans data after an upstream sync failure when the flag is enabled
+- Do not grant reader access for `KOHA_PLUGIN` rows unless `DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED=true` and fresh authoritative verification succeeds
+- Do not fall back to stale local My Loans data after an upstream sync failure when the loans flag is enabled
 - Do not convert `LOCAL` rows into `KOHA_PLUGIN`
 - Do not perform Koha writes from My Loans synchronization (read + local shadow upsert only)
+- Do not enable Phase 4A against the live Koha host without a separately authorized controlled unit
+- Do not implement return/renewal/revocation/expiry write-back without a separately authorized unit
 
 ---
 
@@ -409,14 +413,29 @@ Therefore live sync could not be completed against that empty portal database. P
 
 ---
 
+## Phase 3B local live verification (completed)
+
+Controlled outcome: `PHASE3B_PORTAL_LOAN_SYNC_LOCAL_LIVE_VERIFIED`
+
+| Item | Value |
+|------|-------|
+| Koha host | `192.168.5.113` |
+| Controlled patron | `52` |
+| Plugin request | `8` |
+| Plugin loan | `2` |
+| Historical request 7 | not reconstructed |
+
+Phase 4A foundation is implemented and default-disabled. It was **not** live-enabled against that host in the entitlement unit.
+
 ## Current next task
 
-Complete controlled local **Phase 3B live synchronization verification** using a **fresh** request created through the supported portal workflow (see Exact controlled continuation workflow above). Do not start protected-reader entitlement or lifecycle write-back units until that verification is done and separately authorized.
+Do **not** enable `DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED` against the live Koha host until a separately authorized controlled enablement unit. Remaining work after that (also separately authorized): return submission, renewal submission, revocation submission, expiry write-back, production portal service architecture.
 
 ---
 
 ## Related documentation
 
+- `docs/PHASE4A_AUTHORITATIVE_READER_ENTITLEMENT.md`
 - `docs/PROJECT_CHECKPOINT_PHASE3B.md`
 - `docs/PHASE3B_SCHEMA_AND_ACCESS_ISOLATION.md`
 - `docs/PHASE3B_PORTAL_LOAN_SYNC_FOUNDATION.md`

@@ -52,6 +52,12 @@ describe("My eBooks presentation", () => {
     expect(canOpenLoan(pluginShadow)).toBe(false);
   });
 
+  it("opens Read only when the server marks can_read true", () => {
+    const entitled = { ...loan("active", "plugin-entitled"), can_read: true, remaining_seconds: 3600 };
+    expect(canOpenLoan(entitled)).toBe(true);
+    expect(readerActionLabel(entitled)).toBe("Read");
+  });
+
   it("displays PostgreSQL progress consistently", () => {
     const active = { ...loan("active"), reading_progress: { locationType: "PAGE", locationValue: "12", totalSeconds: 125 } };
     expect(readingStatusLabel(active)).toContain("Last read on page 12");
