@@ -56,6 +56,9 @@ test("covers the responsive institutional shell, request actions, and designed s
   await requestsTab.click();
   await expect(requestsTab).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("heading", { name: "eBook Requests" })).toBeVisible();
+  // Wait for the mocked pending request row before acting — heading mounts before the list finishes loading.
+  await expect(page.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Reject", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Reject", exact: true }).click();
   const rejectionDialog = page.getByRole("dialog", { name: "Reject eBook request" });
   await expect(rejectionDialog.getByLabel(/Rejection reason/)).toBeFocused();
