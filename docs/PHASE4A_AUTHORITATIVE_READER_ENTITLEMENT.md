@@ -2,13 +2,13 @@
 
 ## Result
 
-`PHASE4A_AUTHORITATIVE_READER_ENTITLEMENT_READY`
+`PHASE4A_AUTHORITATIVE_READER_ENTITLEMENT_LOCAL_LIVE_VERIFIED`
 
-This unit adds a default-disabled, server-side entitlement boundary so a
-`KOHA_PLUGIN` loan becomes readable only after fresh authoritative verification.
+Phase 4A is **implemented and locally live-verified**. The feature flag remains
+disabled by default pending a separately authorized release/deployment decision.
 
-It does **not** deploy or enable the feature against the live controlled Koha host,
-and it does **not** implement return, renewal, revocation, or expiry write-back.
+It does **not** implement return, renewal, revocation, or expiry write-back, and
+it is **not** production-enabled.
 
 ## Feature flag
 
@@ -221,36 +221,70 @@ Only genuine portal-session authentication failure may clear the portal user.
 Security takes precedence over caching. No cache may permit access after return,
 revocation, or expiry.
 
-## Controlled live adaptation (reference only)
+## Status
 
-Reader entitlement remains default-disabled. Controlled identities used for
-blocker correction / later live verification:
+`PHASE4A_AUTHORITATIVE_READER_ENTITLEMENT_LOCAL_LIVE_VERIFIED`
 
-- Koha host `192.168.5.114`
-- controlled patron `57`, biblio `3`
-- plugin request `9`, loan `3`
-- local request `ca7c52bd-a4b4-445d-8763-f7d6d661831c`
-- KOHA_PLUGIN shadow `75f0ef7b-dec3-4dc2-a1aa-268e6e0cdb5e`
+Phase 4A is implemented and locally live-verified. The feature flag remains
+disabled pending the next controlled release/deployment decision.
+
+## Verified architecture
+
+- Browser never calls Koha directly.
+- Server resolves trusted patron identity from the portal session.
+- Server fetches authoritative patron loans from Digital Circulation.
+- Exact patron / request / biblio / `portal_request_id` correlation is enforced.
+- ACTIVE lifecycle and due-date checks are enforced (naive timestamps = UTC).
+- Request-to-shadow relation (`EbookAccessRequest.issueId`) is required.
+- EbookContent mapping is revalidated before protected content access.
+- Reader tokens are opaque and short-lived (~300 seconds idle timeout).
+- Document and progress operations revalidate entitlement.
+- No native Koha circulation rows are used or modified.
+
+## Verified controlled workflow
+
+Safe identifiers only (no card numbers, passwords, tokens, or connection strings):
+
+| Item | Value |
+|------|-------|
+| Koha host | `192.168.5.114` |
+| Patron | `57` |
+| Biblio | `3` |
+| Local Ebook | `fb0bdf96-16fb-4fdc-a16d-25d78c956aed` |
+| Local request | `ca7c52bd-a4b4-445d-8763-f7d6d661831c` |
+| Plugin request | `9` (APPROVED) |
+| Plugin loan | `3` (ACTIVE) |
+| Local KOHA_PLUGIN shadow | `75f0ef7b-dec3-4dc2-a1aa-268e6e0cdb5e` |
 
 Historical patron `52` / request `8` / loan `2` remain reserved and are not reconstructed.
 
-Remaining out of scope: lifecycle write-back (return/renew/revoke/expiry) to Koha,
-and live enablement of `DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED`.
+## Verified results
 
-## Explicit non-goals
+| Check | Result |
+|-------|--------|
+| Disabled `can_read` | `false` |
+| Enabled `can_read` | `true` |
+| Read button | visible when enabled |
+| Authoritative entitlement | `authoritative_entitlement_verified` |
+| Reader-token issuance | HTTP 200 |
+| Document HEAD | 200; `application/pdf`; Content-Length `1628` |
+| Absolute byte ranges | 206 |
+| Invalid range | 416 |
+| PDF.js rendering | 4 pages |
+| Next / Previous / page boundaries | PASS |
+| Zoom | PASS |
+| Progress | saved page 2 → 3; restore opens page 3 |
+| Browser DTO disclosure | PASS (no plugin IDs / authority / rowVersion) |
+| Plugin and native Koha data | unchanged (read-only) |
+| Final reader flag | restored to `false` |
 
-- No Digital Circulation plugin changes
-- No EbookContent changes
-- No new Koha routes / plugin tables
-- No lifecycle write-back to Koha
-- No browser OAuth
-- No production deployment design
-- No Prisma migration in this unit
-- No manual SQL repair of `issue_id`
+## Limitation
 
-## LOCAL-loan preservation
-
-LOCAL authorize / token / PDF / progress behavior remains unchanged.
+- Suffix-range form such as `bytes=-N` is not currently supported by the upstream
+  EbookContent endpoint (returns 416).
+- Absolute HTTP ranges work correctly and were used for live verification.
+- PDF.js live behavior succeeded with absolute ranges.
+- Suffix-range support is **not** required for Phase 4A acceptance.
 
 ## PDF.js reader navigation (portal UI)
 
@@ -260,5 +294,28 @@ Document identity for PDF.js loading is `(issueId, reader token)`.
 - `initialPage` is a per-document seed (restored progress on open / remount).
 - Next/Previous update local page state and call `onPageChange` for progress.
 - Parent rerenders that pass the updated page back as `initialPage` must not reload the PDF.
-- Authorization, reader-token issuance, and protected PDF routes are unchanged by this UI lifecycle fix.
-- Reader entitlement remains controlled by `DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED` (default `false`).
+- Live controlled verification confirmed Next/Previous without document reload races.
+- Authorization, reader-token issuance, and protected PDF routes remain flag-gated.
+
+## Out of scope
+
+- Return write-back to Koha / Digital Circulation
+- Renewal write-back
+- Staff revocation write-back
+- Automatic expiry synchronization write-back
+- Production deployment / enabling the reader by default
+- Digital Circulation or EbookContent plugin changes
+- Native Koha circulation issue creation
+
+## Explicit non-goals (foundation unit)
+
+- No Digital Circulation plugin changes
+- No EbookContent changes
+- No new Koha routes / plugin tables
+- No browser OAuth
+- No Prisma migration for Phase 4A
+- No manual SQL repair of `issue_id`
+
+## LOCAL-loan preservation
+
+LOCAL authorize / token / PDF / progress behavior remains unchanged.

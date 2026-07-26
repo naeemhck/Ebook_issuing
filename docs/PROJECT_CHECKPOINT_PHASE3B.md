@@ -66,12 +66,29 @@ Earlier local portal DB had zero `EbookAccessRequest` / `EbookIssue` rows and no
 
 ## Phase 4A
 See [`docs/PHASE4A_AUTHORITATIVE_READER_ENTITLEMENT.md`](./PHASE4A_AUTHORITATIVE_READER_ENTITLEMENT.md).
-Feature flag `DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED` remains default `false` and is not live-enabled in that unit.
 
-## Remaining
-- Controlled live enablement of protected-reader entitlement (separate unit)
-- Return workflow
-- Renewal workflow
-- Revocation workflow
-- Expiry processing
+Outcome: `PHASE4A_AUTHORITATIVE_READER_ENTITLEMENT_LOCAL_LIVE_VERIFIED`
+
+Feature flag `DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED` remains default `false` (restored after controlled live verification).
+
+### Completed through Phase 4A
+
+- Request orchestration foundation
+- Approval and issuance
+- Authoritative My Loans synchronization
+- KOHA_PLUGIN shadow creation
+- Timestamp normalization (naive = UTC)
+- Request-to-shadow linking
+- Fresh reader entitlement
+- Protected PDF range delivery
+- PDF.js navigation
+- Progress persistence and restoration
+- Live Phase 4A acceptance on the controlled host
+
+## Remaining / next
+
+- Authoritative patron return workflow (next implementation phase)
+- Renewal write-back
+- Staff revocation
+- Automatic expiry synchronization
 - Production portal service architecture / deployment documentation
