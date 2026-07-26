@@ -55,7 +55,7 @@ RC7 is the required Digital Circulation plugin KPZ for controlled live work with
 - **HTTP-only portal session**: Express session stored in PostgreSQL (`portal_sessions`); browser cookie only.
 - **Koha catalogue search**: biblios search through the backend service account.
 - **Protected PDF proxy**: EbookContent metadata/content streamed through portal reader routes after authorization.
-- **PDF.js reader**: Vite-bundled worker; loads `/api/reader/:issueId/document` with session cookie plus in-memory reader bearer token.
+- **PDF.js reader**: Vite-bundled worker; loads `/api/reader/:issueId/document` with session cookie plus in-memory reader bearer token. Document identity is `(issueId, token)`; Next/Previous update local page + progress via `onPageChange` and must not call `getDocument` again. `initialPage` is a per-document seed (restored progress on open), not a live reload trigger.
 - **Request orchestration**: portal creates `EbookAccessRequest`, then calls plugin `POST /requests` with `portal_request_id = EbookAccessRequest.id`.
 - **Authoritative plugin loan synchronization**: when enabled, My Loans syncs from plugin `GET /patrons/{patron_id}/loans` into `KOHA_PLUGIN` shadows and links `EbookAccessRequest.issueId` to that shadow (null → repair; conflict → fail closed). Local request status is not rewritten by sync.
 - **Digital Circulation timestamps**: naive plugin timestamps are normalized to UTC at `KohaDigitalCirculationClient` (`digitalCirculationTimestamps.ts`); host timezone must not alter instants.

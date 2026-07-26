@@ -251,3 +251,14 @@ and live enablement of `DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED`.
 ## LOCAL-loan preservation
 
 LOCAL authorize / token / PDF / progress behavior remains unchanged.
+
+## PDF.js reader navigation (portal UI)
+
+Document identity for PDF.js loading is `(issueId, reader token)`.
+
+- `getDocument` runs when that identity changes, not when the page changes.
+- `initialPage` is a per-document seed (restored progress on open / remount).
+- Next/Previous update local page state and call `onPageChange` for progress.
+- Parent rerenders that pass the updated page back as `initialPage` must not reload the PDF.
+- Authorization, reader-token issuance, and protected PDF routes are unchanged by this UI lifecycle fix.
+- Reader entitlement remains controlled by `DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED` (default `false`).

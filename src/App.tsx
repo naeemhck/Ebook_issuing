@@ -185,7 +185,7 @@ export default function App() {
     }, 4000);
   };
 
-  async function fetchMyLoans(){if(!currentPatron)return;setMyLoansLoading(true);setMyLoansError("");try{const response=await portalApi.myLoans();setMyLoans(response.loans);}catch(error){if(error instanceof ApiError&&error.status===401){const session=await portalApi.session().catch(()=>undefined);if(patronSessionIsValid(session)){setCurrentPatron(session.user);setMyLoansError("Your eBook loans could not be loaded. Please try again.");return;}if(!patronSessionIsInvalid(session)){setMyLoansError("Your eBook loans could not be loaded because the session could not be verified. Please try again.");return;}setCurrentPatron(null);setActiveTab("catalog");setLoginError("Your session has expired. Please sign in again.");return;}setMyLoansError(loanListMessage(error));}finally{setMyLoansLoading(false);}}
+  async function fetchMyLoans(){if(!currentPatron)return;setMyLoansLoading(true);setMyLoansError("");try{const response=await portalApi.myLoans();setMyLoans(response.loans);}catch(error){if(error instanceof ApiError&&error.status===401){const session=await portalApi.session().catch(()=>undefined);if(patronSessionIsValid(session)){setCurrentPatron(current=>current&&current.kohaPatronId===session.user.kohaPatronId?current:session.user);setMyLoansError("Your eBook loans could not be loaded. Please try again.");return;}if(!patronSessionIsInvalid(session)){setMyLoansError("Your eBook loans could not be loaded because the session could not be verified. Please try again.");return;}setCurrentPatron(null);setActiveTab("catalog");setLoginError("Your session has expired. Please sign in again.");return;}setMyLoansError(loanListMessage(error));}finally{setMyLoansLoading(false);}}
   const navigateStudent=(tab:"dashboard"|"catalog"|"loans")=>{setActiveTab(tab);const target=tab==="dashboard"?"/dashboard":tab==="loans"?"/my-ebooks":"/catalogue";if(tab!=="catalog"){setSelectedOpacBook(null);setSelectedCatalogResult(null);}if(window.location.pathname!==target||window.location.search)window.history.pushState(null,"",target);};
   const navigateAdmin=(tab:string)=>{setActiveTab(tab);const target=tab==="admin-ebooks"?"/admin/ebooks":"/";if(window.location.pathname!==target||window.location.search)window.history.pushState(null,"",target);};
 
@@ -923,6 +923,7 @@ export default function App() {
                   {readerReturnTab==="loans"?"Back to My eBooks":"Back to book details"}
                 </button>
               </div>
+              {/* readerCurrentPage seeds PdfReader.initialPage once per (issueId, token); live onPageChange updates must not reload the PDF document. */}
               <Suspense fallback={<div role="status" className="flex flex-1 items-center justify-center text-white">Loading secure reader...</div>}><PdfReader
                 issueId={activeReaderIssue.issue_id}
                 token={readerToken}
