@@ -86,6 +86,34 @@ function createMemoryDb(seed: {
     failNextWrite() { writeFail = true; },
     ebookAccessRequest: {
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) => requests.get(where.id) ?? null),
+      updateMany: vi.fn(async ({ where, data }: { where: { id: string; issueId: null }; data: { issueId: string } }) => {
+        if (writeFail) throw new Error("write failed");
+        const row = requests.get(where.id);
+        if (!row) return { count: 0 };
+        if (where.issueId === null && row.issueId !== null) return { count: 0 };
+        if (where.issueId === null && row.issueId === null) {
+          // Unique issueId: reject if another request already owns this shadow.
+          for (const other of requests.values()) {
+            if (other.id !== row.id && other.issueId === data.issueId) {
+              const err: any = new Error("Unique constraint failed");
+              err.code = "P2002";
+              throw err;
+            }
+          }
+          row.issueId = data.issueId;
+          requests.set(row.id, row);
+          return { count: 1 };
+        }
+        return { count: 0 };
+      }),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: any }) => {
+        if (writeFail) throw new Error("write failed");
+        const row = requests.get(where.id);
+        if (!row) throw new Error("missing request");
+        const next = { ...row, ...data };
+        requests.set(where.id, next);
+        return next;
+      }),
     },
     ebookIssue: {
       findUnique: vi.fn(async ({ where }: { where: { pluginLoanId?: number; id?: string } }) => {
@@ -128,7 +156,19 @@ function createMemoryDb(seed: {
         return issues[index];
       }),
     },
-    $transaction: vi.fn(async (fn: (tx: typeof api) => Promise<unknown>) => fn(api)),
+    $transaction: vi.fn(async (fn: (tx: typeof api) => Promise<unknown>) => {
+      const issueSnapshot = issues.map(row => ({ ...row }));
+      const requestSnapshot = [...requests.entries()].map(([id, row]) => [id, { ...row }] as const);
+      try {
+        return await fn(api);
+      } catch (error) {
+        issues.length = 0;
+        issues.push(...issueSnapshot);
+        requests.clear();
+        for (const [id, row] of requestSnapshot) requests.set(id, row);
+        throw error;
+      }
+    }),
   };
   return { api: api as any, issues, requests };
 }
@@ -169,8 +209,9 @@ describe("authoritative loan pagination", () => {
   });
 
   it("retrieves multiple pages with a fresh correlation ID each time", async () => {
+    const secondRequestId = "4f6f0c4d-7f7e-4320-bc5d-82b427d774c2";
     const loanA = upstream({ loan_id: 1 });
-    const loanB = upstream({ loan_id: 2, portal_request_id: portalRequestId });
+    const loanB = upstream({ loan_id: 2, request_id: 8, portal_request_id: secondRequestId });
     const ids = [
       "11111111-1111-4111-8111-111111111111",
       "22222222-2222-4222-8222-222222222222",
@@ -181,6 +222,7 @@ describe("authoritative loan pagination", () => {
     ]);
     const { api, requests } = createMemoryDb();
     requests.set(portalRequestId, requestShadow());
+    requests.set(secondRequestId, requestShadow({ id: secondRequestId }));
     const result = await syncAuthoritativeLoansForPatron(patron, {
       client,
       db: api,
@@ -241,12 +283,12 @@ describe("authoritative loan synchronization", () => {
     expect(client.listPatronDigitalLoans).not.toHaveBeenCalled();
   });
 
-  it("creates a KOHA_PLUGIN shadow and returns can_read=false", async () => {
+  it("creates a KOHA_PLUGIN shadow, links the request issueId, and returns can_read=false", async () => {
     const { client } = clientFor([{
       loans: [upstream()],
       pagination: { page: 1, per_page: 100, total: 1, total_pages: 1 },
     }]);
-    const { api, issues } = createMemoryDb();
+    const { api, issues, requests } = createMemoryDb();
     const loans = await syncAuthoritativeLoansForPatron(patron, { client, db: api, now });
     expect(issues).toHaveLength(1);
     expect(issues[0]).toMatchObject({
@@ -257,6 +299,7 @@ describe("authoritative loan synchronization", () => {
       status: IssueStatus.ACTIVE,
       rowVersion: 1,
     });
+    expect(requests.get(portalRequestId)?.issueId).toBe(issues[0].id);
     expect(loans[0]).toMatchObject({
       ebook_id: ebookId,
       can_read: false,
@@ -497,5 +540,316 @@ describe("authoritative loan synchronization", () => {
         returnActiveIssue: async () => null,
       },
     })).rejects.toMatchObject({ code: "LOAN_ACCESS_DENIED", reason: "AUTHORITATIVE_ACCESS_NOT_ENABLED" });
+  });
+});
+
+describe("request-to-shadow linking", () => {
+  const controlledPortalRequestId = "ca7c52bd-a4b4-445d-8763-f7d6d661831c";
+  const controlledEbookId = "fb0bdf96-16fb-4fdc-a16d-25d78c956aed";
+  const controlledShadowId = "75f0ef7b-dec3-4dc2-a1aa-268e6e0cdb5e";
+  const controlledPatron: SafePatronUser = { ...patron, kohaPatronId: "57" };
+  const controlledNow = new Date("2026-07-26T14:00:00.000Z");
+
+  function controlledUpstream(overrides: Partial<KohaDigitalLoan> = {}): KohaDigitalLoan {
+    return upstream({
+      loan_id: 3,
+      request_id: 9,
+      portal_request_id: controlledPortalRequestId,
+      patron_id: 57,
+      biblio_id: 3,
+      started_at: "2026-07-26 09:24:48",
+      due_at: "2026-08-09 09:24:48",
+      created_at: "2026-07-26 09:24:48",
+      updated_at: "2026-07-26 09:24:48",
+      row_version: 1,
+      ...overrides,
+    });
+  }
+
+  function controlledRequest(overrides: Record<string, unknown> = {}) {
+    return requestShadow({
+      id: controlledPortalRequestId,
+      kohaPatronId: 57,
+      ebookId: controlledEbookId,
+      issueId: null,
+      status: "PENDING",
+      ebook: {
+        id: controlledEbookId,
+        kohaBiblioId: 3,
+        titleCache: "Phase 4A Controlled Reader Test Document",
+        authorCache: "Author",
+        status: EbookStatus.ACTIVE,
+        downloadAllowed: false,
+      },
+      ...overrides,
+    });
+  }
+
+  function controlledShadow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: controlledShadowId,
+      ebookId: controlledEbookId,
+      kohaPatronId: 57,
+      issuedAt: new Date("2026-07-26T09:24:48.000Z"),
+      expiresAt: new Date("2026-08-09T09:24:48.000Z"),
+      returnedAt: null,
+      revokedAt: null,
+      expiredAt: null,
+      renewalCount: 0,
+      status: IssueStatus.ACTIVE,
+      authority: IssueAuthority.KOHA_PLUGIN,
+      pluginLoanId: 3,
+      pluginRequestId: 9,
+      rowVersion: 1,
+      readingProgress: null,
+      ebook: controlledRequest().ebook,
+      ...overrides,
+    };
+  }
+
+  it("links a new authoritative shadow to the matching request", async () => {
+    const { api, issues, requests } = createMemoryDb({ request: controlledRequest() });
+    const loans = await syncAuthoritativeLoansForPatron(controlledPatron, {
+      client: clientFor([{
+        loans: [controlledUpstream()],
+        pagination: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+      }]).client,
+      db: api,
+      now: controlledNow,
+    });
+    expect(issues).toHaveLength(1);
+    expect(requests.get(controlledPortalRequestId)?.issueId).toBe(issues[0].id);
+    expect(loans[0].loan_id).toBe(issues[0].id);
+  });
+
+  it("repairs a missing request issueId on an existing shadow", async () => {
+    const { api, issues, requests } = createMemoryDb({
+      request: controlledRequest({ issueId: null }),
+      issues: [controlledShadow()],
+    });
+    const loans = await syncAuthoritativeLoansForPatron(controlledPatron, {
+      client: clientFor([{
+        loans: [controlledUpstream()],
+        pagination: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+      }]).client,
+      db: api,
+      now: controlledNow,
+    });
+    expect(issues).toHaveLength(1);
+    expect(issues[0].id).toBe(controlledShadowId);
+    expect(requests.get(controlledPortalRequestId)?.issueId).toBe(controlledShadowId);
+    expect(loans[0].loan_id).toBe(controlledShadowId);
+  });
+
+  it("refreshes host-misparsed equal-rowVersion timestamps and still repairs issueId", async () => {
+    const { api, issues, requests } = createMemoryDb({
+      request: controlledRequest({ issueId: null }),
+      issues: [controlledShadow({
+        // Legacy Pacific misparse of "2026-07-26 09:24:48"
+        issuedAt: new Date("2026-07-26T16:24:48.000Z"),
+        expiresAt: new Date("2026-08-09T16:24:48.000Z"),
+      })],
+    });
+    const loans = await syncAuthoritativeLoansForPatron(controlledPatron, {
+      client: clientFor([{
+        loans: [controlledUpstream()],
+        pagination: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+      }]).client,
+      db: api,
+      now: controlledNow,
+    });
+    expect(issues).toHaveLength(1);
+    expect(issues[0].id).toBe(controlledShadowId);
+    expect(issues[0].issuedAt.toISOString()).toBe("2026-07-26T09:24:48.000Z");
+    expect(issues[0].expiresAt.toISOString()).toBe("2026-08-09T09:24:48.000Z");
+    expect(issues[0].rowVersion).toBe(1);
+    expect(requests.get(controlledPortalRequestId)?.issueId).toBe(controlledShadowId);
+    expect(loans[0].loan_id).toBe(controlledShadowId);
+  });
+
+  it("preserves shadow UUID and request issueId across repeated sync", async () => {
+    const { api, issues, requests } = createMemoryDb({
+      request: controlledRequest({ issueId: controlledShadowId }),
+      issues: [controlledShadow()],
+    });
+    for (let i = 0; i < 3; i += 1) {
+      const loans = await syncAuthoritativeLoansForPatron(controlledPatron, {
+        client: clientFor([{
+          loans: [controlledUpstream()],
+          pagination: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+        }]).client,
+        db: api,
+        now: controlledNow,
+      });
+      expect(issues).toHaveLength(1);
+      expect(issues[0].id).toBe(controlledShadowId);
+      expect(requests.get(controlledPortalRequestId)?.issueId).toBe(controlledShadowId);
+      expect(loans[0].loan_id).toBe(controlledShadowId);
+    }
+  });
+
+  it("fails closed when the request is linked to a different issue", async () => {
+    await expect(syncAuthoritativeLoansForPatron(controlledPatron, {
+      client: clientFor([{
+        loans: [controlledUpstream()],
+        pagination: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+      }]).client,
+      db: createMemoryDb({
+        request: controlledRequest({ issueId: "11111111-2222-4333-8444-555555555555" }),
+        issues: [controlledShadow()],
+      }).api,
+      now: controlledNow,
+    })).rejects.toMatchObject({ diagnostic: "request_issue_conflict" });
+  });
+
+  it("fails closed on wrong patron, biblio, portal request, and plugin request identity", async () => {
+    await expect(syncAuthoritativeLoansForPatron(controlledPatron, {
+      client: clientFor([{
+        loans: [controlledUpstream()],
+        pagination: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+      }]).client,
+      db: createMemoryDb({ request: controlledRequest({ kohaPatronId: 99 }) }).api,
+      now: controlledNow,
+    })).rejects.toMatchObject({ diagnostic: "loan_request_patron_mismatch" });
+
+    await expect(syncAuthoritativeLoansForPatron(controlledPatron, {
+      client: clientFor([{
+        loans: [controlledUpstream()],
+        pagination: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+      }]).client,
+      db: createMemoryDb({
+        request: controlledRequest({
+          ebook: { ...controlledRequest().ebook, kohaBiblioId: 99 },
+        }),
+      }).api,
+      now: controlledNow,
+    })).rejects.toMatchObject({ diagnostic: "loan_biblio_mismatch" });
+
+    await expect(syncAuthoritativeLoansForPatron(controlledPatron, {
+      client: clientFor([{
+        loans: [controlledUpstream({ portal_request_id: "11111111-2222-4333-8444-555555555555" })],
+        pagination: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+      }]).client,
+      db: createMemoryDb({ request: controlledRequest() }).api,
+      now: controlledNow,
+    })).rejects.toMatchObject({ diagnostic: "loan_request_shadow_missing" });
+
+    await expect(syncAuthoritativeLoansForPatron(controlledPatron, {
+      client: clientFor([{
+        loans: [controlledUpstream({ request_id: 99 })],
+        pagination: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+      }]).client,
+      db: createMemoryDb({
+        request: controlledRequest({ issueId: controlledShadowId }),
+        issues: [controlledShadow({ pluginRequestId: 9 })],
+      }).api,
+      now: controlledNow,
+    })).rejects.toMatchObject({ diagnostic: "local_shadow_conflict" });
+  });
+
+  it("allows rowVersion increase and denies regression; never converts LOCAL to KOHA_PLUGIN", async () => {
+    const { api, issues } = createMemoryDb({
+      request: controlledRequest({ issueId: controlledShadowId }),
+      issues: [controlledShadow({ rowVersion: 1 })],
+    });
+    await syncAuthoritativeLoansForPatron(controlledPatron, {
+      client: clientFor([{
+        loans: [controlledUpstream({ row_version: 2, renewal_count: 1 })],
+        pagination: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+      }]).client,
+      db: api,
+      now: controlledNow,
+    });
+    expect(issues[0]).toMatchObject({ id: controlledShadowId, rowVersion: 2, renewalCount: 1 });
+
+    await expect(syncAuthoritativeLoansForPatron(controlledPatron, {
+      client: clientFor([{
+        loans: [controlledUpstream({ row_version: 1 })],
+        pagination: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+      }]).client,
+      db: createMemoryDb({
+        request: controlledRequest({ issueId: controlledShadowId }),
+        issues: [controlledShadow({ rowVersion: 3 })],
+      }).api,
+      now: controlledNow,
+    })).rejects.toMatchObject({ diagnostic: "koha_loan_row_version_regression" });
+
+    await expect(syncAuthoritativeLoansForPatron(controlledPatron, {
+      client: clientFor([{
+        loans: [controlledUpstream()],
+        pagination: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+      }]).client,
+      db: createMemoryDb({
+        request: controlledRequest(),
+        issues: [controlledShadow({
+          id: "local-keep",
+          authority: IssueAuthority.LOCAL,
+          pluginLoanId: 3,
+          pluginRequestId: null,
+          rowVersion: null,
+        })],
+      }).api,
+      now: controlledNow,
+    })).rejects.toMatchObject({ diagnostic: "local_shadow_conflict" });
+  });
+
+  it("rolls back partial shadow/link writes and does not reconstruct historical loan 2", async () => {
+    const { api, issues, requests } = createMemoryDb({ request: controlledRequest() });
+    api.ebookAccessRequest.updateMany = vi.fn(async () => {
+      throw Object.assign(new Error("link failed"), { code: "P2002" });
+    });
+    await expect(syncAuthoritativeLoansForPatron(controlledPatron, {
+      client: clientFor([{
+        loans: [controlledUpstream()],
+        pagination: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+      }]).client,
+      db: api,
+      now: controlledNow,
+    })).rejects.toMatchObject({ diagnostic: "request_issue_conflict" });
+    expect(issues).toHaveLength(0);
+    expect(requests.get(controlledPortalRequestId)?.issueId).toBeNull();
+
+    const historical = createMemoryDb({ request: controlledRequest() });
+    await syncAuthoritativeLoansForPatron(controlledPatron, {
+      client: clientFor([{
+        loans: [controlledUpstream()],
+        pagination: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+      }]).client,
+      db: historical.api,
+      now: controlledNow,
+    });
+    expect(historical.issues.every(row => row.pluginLoanId !== 2)).toBe(true);
+    expect(historical.issues).toHaveLength(1);
+    expect(historical.issues[0].pluginLoanId).toBe(3);
+  });
+
+  it("sets can_read=true only when reader flag and mapping succeed for the controlled loan", async () => {
+    const { api } = createMemoryDb({
+      request: controlledRequest({ issueId: controlledShadowId }),
+      issues: [controlledShadow()],
+    });
+    const denied = await syncAuthoritativeLoansForPatron(controlledPatron, {
+      client: clientFor([{
+        loans: [controlledUpstream()],
+        pagination: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+      }]).client,
+      db: api,
+      now: controlledNow,
+      pluginReaderEnabled: false,
+      validateMapping: async () => true,
+    });
+    expect(denied[0].can_read).toBe(false);
+
+    const allowed = await syncAuthoritativeLoansForPatron(controlledPatron, {
+      client: clientFor([{
+        loans: [controlledUpstream()],
+        pagination: { page: 1, per_page: 100, total: 1, total_pages: 1 },
+      }]).client,
+      db: api,
+      now: controlledNow,
+      pluginReaderEnabled: true,
+      validateMapping: async () => true,
+    });
+    expect(allowed[0].can_read).toBe(true);
   });
 });

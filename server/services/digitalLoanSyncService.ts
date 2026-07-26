@@ -2,13 +2,17 @@ import { randomUUID } from "node:crypto";
 import {
   IssueAuthority,
   IssueStatus,
+  Prisma,
   type Ebook,
   type EbookAccessRequest,
   type EbookIssue,
-  type Prisma,
 } from "@prisma/client";
 import { prisma } from "../db/prisma.js";
 import type { KohaDigitalCirculationClient } from "../koha/KohaDigitalCirculationClient.js";
+import {
+  DigitalCirculationTimestampError,
+  digitalCirculationTimestampDate,
+} from "../koha/digitalCirculationTimestamps.js";
 import type { KohaDigitalLoan, SafePatronUser } from "../koha/kohaTypes.js";
 import { authoritativeLoanDisplayEligible } from "./authoritativeReaderEntitlement.js";
 import {
@@ -62,11 +66,62 @@ function patronNumber(value: string) {
 }
 
 function parseTimestamp(value: string) {
-  const ms = Date.parse(value);
-  if (Number.isNaN(ms)) {
+  try {
+    return digitalCirculationTimestampDate(value);
+  } catch (error) {
+    if (!(error instanceof DigitalCirculationTimestampError)) throw error;
     throw new LoanSyncError("LOAN_SYNC_UNAVAILABLE", 502, "Authoritative loan data could not be synchronized.", "koha_loan_response_invalid");
   }
-  return new Date(ms);
+}
+
+type TxClient = Prisma.TransactionClient;
+
+/**
+ * Atomically link EbookAccessRequest.issueId to the KOHA_PLUGIN shadow.
+ * Null → set (repair). Same id → idempotent. Different id → fail closed.
+ */
+async function linkRequestToShadow(
+  tx: TxClient,
+  request: RequestWithEbook,
+  shadowId: string,
+  upstream: KohaDigitalLoan,
+) {
+  if (request.id !== upstream.portal_request_id) {
+    console.warn("KOHA_LOAN_SYNC_DIAGNOSTIC", { category: "loan_request_shadow_missing" });
+    throw new LoanSyncError("LOAN_MAPPING_INVALID", 409, "The loan mapping is invalid.", "loan_request_shadow_missing");
+  }
+  if (request.kohaPatronId !== upstream.patron_id) {
+    console.warn("KOHA_LOAN_SYNC_DIAGNOSTIC", { category: "loan_request_patron_mismatch" });
+    throw new LoanSyncError("LOAN_MAPPING_INVALID", 409, "The loan mapping is invalid.", "loan_request_patron_mismatch");
+  }
+  if (!request.ebook || request.ebook.kohaBiblioId !== upstream.biblio_id) {
+    console.warn("KOHA_LOAN_SYNC_DIAGNOSTIC", { category: "loan_biblio_mismatch" });
+    throw new LoanSyncError("LOAN_MAPPING_INVALID", 409, "The loan mapping is invalid.", "loan_biblio_mismatch");
+  }
+
+  const linked = await tx.ebookAccessRequest.updateMany({
+    where: { id: request.id, issueId: null },
+    data: { issueId: shadowId },
+  });
+  if (linked.count === 1) {
+    console.info("KOHA_LOAN_SYNC_DIAGNOSTIC", {
+      category: "request_shadow_linked",
+      requestId: request.id,
+      loanId: shadowId,
+    });
+    return;
+  }
+
+  const current = await tx.ebookAccessRequest.findUnique({ where: { id: request.id } });
+  if (!current) {
+    console.warn("KOHA_LOAN_SYNC_DIAGNOSTIC", { category: "loan_request_shadow_missing" });
+    throw new LoanSyncError("LOAN_MAPPING_INVALID", 409, "The loan mapping is invalid.", "loan_request_shadow_missing");
+  }
+  if (current.issueId === shadowId) {
+    return;
+  }
+  console.warn("KOHA_LOAN_SYNC_DIAGNOSTIC", { category: "request_issue_conflict" });
+  throw new LoanSyncError("LOAN_MAPPING_INVALID", 409, "The loan mapping is invalid.", "request_issue_conflict");
 }
 
 function mapStatus(status: KohaDigitalLoan["status"]): IssueStatus {
@@ -77,20 +132,25 @@ function toBrowserLoan(issue: LoanRecord, now: Date, pluginReaderCanRead = false
   return normalizedLoan(issue, effectiveLoanStatus(issue, now, true), now, { pluginReaderCanRead });
 }
 
-function authoritativeEquals(existing: EbookIssue, upstream: KohaDigitalLoan, ebookId: string, patronId: number) {
+/** Identity + lifecycle counters (excludes timestamps). Used for equal-rowVersion conflict detection. */
+function authoritativeIdentityEquals(existing: EbookIssue, upstream: KohaDigitalLoan, ebookId: string, patronId: number) {
   return existing.authority === IssueAuthority.KOHA_PLUGIN
     && existing.pluginLoanId === upstream.loan_id
     && existing.pluginRequestId === upstream.request_id
     && existing.kohaPatronId === patronId
     && existing.ebookId === ebookId
     && existing.status === mapStatus(upstream.status)
+    && existing.renewalCount === upstream.renewal_count
+    && existing.rowVersion === upstream.row_version;
+}
+
+function authoritativeEquals(existing: EbookIssue, upstream: KohaDigitalLoan, ebookId: string, patronId: number) {
+  return authoritativeIdentityEquals(existing, upstream, ebookId, patronId)
     && existing.issuedAt.getTime() === parseTimestamp(upstream.started_at).getTime()
     && existing.expiresAt.getTime() === parseTimestamp(upstream.due_at).getTime()
     && (existing.returnedAt?.getTime() ?? null) === (upstream.returned_at ? parseTimestamp(upstream.returned_at).getTime() : null)
     && (existing.revokedAt?.getTime() ?? null) === (upstream.revoked_at ? parseTimestamp(upstream.revoked_at).getTime() : null)
-    && (existing.expiredAt?.getTime() ?? null) === (upstream.expired_at ? parseTimestamp(upstream.expired_at).getTime() : null)
-    && existing.renewalCount === upstream.renewal_count
-    && existing.rowVersion === upstream.row_version;
+    && (existing.expiredAt?.getTime() ?? null) === (upstream.expired_at ? parseTimestamp(upstream.expired_at).getTime() : null);
 }
 
 async function fetchAllAuthoritativeLoans(
@@ -229,9 +289,11 @@ async function resolveMappings(
         console.warn("KOHA_LOAN_SYNC_DIAGNOSTIC", { category: "koha_loan_row_version_regression" });
         throw new LoanSyncError("LOAN_SYNC_UNAVAILABLE", 502, "Authoritative loan data could not be synchronized.", "koha_loan_row_version_regression");
       }
+      // Equal rowVersion with divergent identity/status/renewal is a hard conflict.
+      // Timestamp-only drift (e.g. pre-normalization host-local parse) may refresh in-txn.
       if (
         existing.rowVersion === upstream.row_version
-        && !authoritativeEquals(existing, upstream, request.ebookId, patronId)
+        && !authoritativeIdentityEquals(existing, upstream, request.ebookId, patronId)
       ) {
         console.warn("KOHA_LOAN_SYNC_DIAGNOSTIC", { category: "local_shadow_conflict" });
         throw new LoanSyncError("LOAN_MAPPING_INVALID", 409, "The loan mapping is invalid.", "local_shadow_conflict");
@@ -301,34 +363,43 @@ export async function syncAuthoritativeLoansForPatron(
     await db.$transaction(async tx => {
       for (const item of prepared) {
         const data = shadowWriteData(item.upstream, item.request, patronId);
+        let shadowId: string;
         if (!item.existing) {
-          await tx.ebookIssue.create({ data });
-          continue;
+          const created = await tx.ebookIssue.create({ data });
+          shadowId = created.id;
+        } else {
+          shadowId = item.existing.id;
+          if (
+            !(
+              item.existing.rowVersion === item.upstream.row_version
+              && authoritativeEquals(item.existing, item.upstream, item.request.ebookId, patronId)
+            )
+          ) {
+            await tx.ebookIssue.update({
+              where: { id: item.existing.id },
+              data: {
+                issuedAt: data.issuedAt,
+                expiresAt: data.expiresAt,
+                returnedAt: data.returnedAt,
+                revokedAt: data.revokedAt,
+                expiredAt: data.expiredAt,
+                renewalCount: data.renewalCount,
+                status: data.status,
+                pluginRequestId: data.pluginRequestId,
+                rowVersion: data.rowVersion,
+              },
+            });
+          }
         }
-        if (
-          item.existing.rowVersion === item.upstream.row_version
-          && authoritativeEquals(item.existing, item.upstream, item.request.ebookId, patronId)
-        ) {
-          continue;
-        }
-        await tx.ebookIssue.update({
-          where: { id: item.existing.id },
-          data: {
-            issuedAt: data.issuedAt,
-            expiresAt: data.expiresAt,
-            returnedAt: data.returnedAt,
-            revokedAt: data.revokedAt,
-            expiredAt: data.expiredAt,
-            renewalCount: data.renewalCount,
-            status: data.status,
-            pluginRequestId: data.pluginRequestId,
-            rowVersion: data.rowVersion,
-          },
-        });
+        await linkRequestToShadow(tx, item.request, shadowId, item.upstream);
       }
-    });
-  } catch (error) {
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  } catch (error: any) {
     if (error instanceof LoanSyncError) throw error;
+    if (error?.code === "P2002") {
+      console.warn("KOHA_LOAN_SYNC_DIAGNOSTIC", { category: "request_issue_conflict" });
+      throw new LoanSyncError("LOAN_MAPPING_INVALID", 409, "The loan mapping is invalid.", "request_issue_conflict");
+    }
     console.warn("KOHA_LOAN_SYNC_DIAGNOSTIC", { category: "local_shadow_write_failed" });
     throw new LoanSyncError("LOAN_SYNC_UNAVAILABLE", 503, "Authoritative loan data could not be synchronized.", "local_shadow_write_failed");
   }

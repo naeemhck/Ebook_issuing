@@ -60,6 +60,42 @@ are never trusted as entitlement inputs.
 - no second OAuth implementation;
 - no new plugin endpoint.
 
+## Digital Circulation timestamp contract (portal)
+
+Plugin loan/request timestamps commonly arrive as naive SQL-style strings
+(`YYYY-MM-DD HH:MM:SS` or `YYYY-MM-DDTHH:MM:SS`). The portal normalizes every
+Digital Circulation timestamp at the `KohaDigitalCirculationClient` boundary via
+`server/koha/digitalCirculationTimestamps.ts`:
+
+- naive values are interpreted as **UTC** (host OS timezone must not change the instant);
+- offset-aware values (`Z` / `±HH:MM`) preserve their represented instant;
+- valid values become canonical ISO-8601 UTC (`...Z`) for `Date`, Prisma, lifecycle, and DTOs;
+- malformed or impossible calendar values fail closed (`INVALID_UPSTREAM_RESPONSE` / entitlement denial).
+
+Sync and entitlement reuse the same normalizer. Do not reintroduce bare `Date.parse`
+on plugin wire timestamps.
+
+Equal-`rowVersion` shadows whose identity/status/renewal fields still match may
+refresh lifecycle timestamps during sync (repairing host-local misparses). Divergent
+identity fields at equal `rowVersion` still fail closed.
+
+## Request-to-shadow linking invariant
+
+Authoritative My Loans synchronization must keep:
+
+`EbookAccessRequest.id = portal_request_id`
+→ `EbookAccessRequest.issueId = KOHA_PLUGIN EbookIssue.id`
+
+Inside the same Serializable transaction that creates/updates the shadow:
+
+- null `issueId` is repaired to the synchronized shadow UUID (normal sync path; no SQL);
+- matching `issueId` is idempotent;
+- a different `issueId` fails closed (`request_issue_conflict`) and never overwrites;
+- local request **status** is left unchanged (entitlement depends on the validated issue link,
+  not a cosmetic local APPROVED rewrite).
+
+No Prisma migration is required. Manual SQL repair of `issue_id` is forbidden.
+
 ## Exact identity checks
 
 From the fresh plugin patron-loan response, find exactly one row where:
@@ -187,12 +223,19 @@ revocation, or expiry.
 
 ## Controlled live adaptation (reference only)
 
-Not deployed in this unit. Historical Phase 3B live verification used:
+Reader entitlement remains default-disabled. Controlled identities used for
+blocker correction / later live verification:
 
-- Koha host `192.168.5.113`
-- controlled patron `52`
-- plugin request `8`, loan `2`
-- historical request `7` was not reconstructed
+- Koha host `192.168.5.114`
+- controlled patron `57`, biblio `3`
+- plugin request `9`, loan `3`
+- local request `ca7c52bd-a4b4-445d-8763-f7d6d661831c`
+- KOHA_PLUGIN shadow `75f0ef7b-dec3-4dc2-a1aa-268e6e0cdb5e`
+
+Historical patron `52` / request `8` / loan `2` remain reserved and are not reconstructed.
+
+Remaining out of scope: lifecycle write-back (return/renew/revoke/expiry) to Koha,
+and live enablement of `DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED`.
 
 ## Explicit non-goals
 
@@ -203,6 +246,7 @@ Not deployed in this unit. Historical Phase 3B live verification used:
 - No browser OAuth
 - No production deployment design
 - No Prisma migration in this unit
+- No manual SQL repair of `issue_id`
 
 ## LOCAL-loan preservation
 

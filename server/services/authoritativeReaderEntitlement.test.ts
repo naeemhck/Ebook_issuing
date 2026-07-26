@@ -463,4 +463,106 @@ describe("Phase 4A authoritative reader entitlement", () => {
       }),
     ).resolves.toMatchObject({ allowed: true, reason: "ACTIVE" });
   });
+
+  it("accepts controlled loan 3 naive timestamps after request-shadow linkage", async () => {
+    const controlledPortal = "ca7c52bd-a4b4-445d-8763-f7d6d661831c";
+    const controlledEbook = "fb0bdf96-16fb-4fdc-a16d-25d78c956aed";
+    const controlledLoan = "75f0ef7b-dec3-4dc2-a1aa-268e6e0cdb5e";
+    const controlledPatron: SafePatronUser = { ...patron, kohaPatronId: "57" };
+    const controlledNow = new Date("2026-07-26T14:00:00.000Z");
+    const controlledUpstreamLoan = upstream({
+      loan_id: 3,
+      request_id: 9,
+      portal_request_id: controlledPortal,
+      patron_id: 57,
+      biblio_id: 3,
+      started_at: "2026-07-26 09:24:48",
+      due_at: "2026-08-09 09:24:48",
+      created_at: "2026-07-26 09:24:48",
+      updated_at: "2026-07-26 09:24:48",
+    });
+    const issue = localShadow({
+      id: controlledLoan,
+      ebookId: controlledEbook,
+      kohaPatronId: 57,
+      pluginLoanId: 3,
+      pluginRequestId: 9,
+      issuedAt: new Date("2026-07-26T09:24:48.000Z"),
+      expiresAt: new Date("2026-08-09T09:24:48.000Z"),
+      ebook: {
+        id: controlledEbook,
+        kohaBiblioId: 3,
+        titleCache: "Phase 4A Controlled Reader Test Document",
+        authorCache: "Author",
+        status: EbookStatus.ACTIVE,
+        downloadAllowed: false,
+      },
+    });
+    expect(authoritativeLoanDisplayEligible(controlledUpstreamLoan, controlledNow)).toBe(true);
+
+    const proof = await verifyAuthoritativeReaderEntitlement({
+      patron: controlledPatron,
+      localLoanId: controlledLoan,
+      dependencies: {
+        client: clientFor([controlledUpstreamLoan]),
+        validateMapping: async () => true,
+        db: {
+          ...createDb({ issue, requestId: controlledPortal }),
+          ebookAccessRequest: {
+            findFirst: vi.fn(async ({ where }: { where: { issueId?: string } }) => {
+              if (where.issueId !== controlledLoan) return null;
+              return {
+                id: controlledPortal,
+                issueId: controlledLoan,
+                kohaPatronId: 57,
+                ebookId: controlledEbook,
+              };
+            }),
+          },
+        } as any,
+        now: controlledNow,
+      },
+    });
+    expect(proof.localLoanId).toBe(controlledLoan);
+    expect(proof.pluginLoanId).toBe(3);
+
+    await expect(
+      verifyAuthoritativeReaderEntitlement({
+        patron: controlledPatron,
+        localLoanId: controlledLoan,
+        dependencies: {
+          client: clientFor([controlledUpstreamLoan]),
+          validateMapping: async () => true,
+          db: createDb({ issue, requestId: null }) as any,
+          now: controlledNow,
+        },
+      }),
+    ).rejects.toMatchObject({ code: "LOAN_ACCESS_DENIED", status: 403 });
+
+    await expect(
+      verifyAuthoritativeReaderEntitlement({
+        patron: controlledPatron,
+        localLoanId: controlledLoan,
+        dependencies: {
+          client: clientFor([controlledUpstreamLoan]),
+          validateMapping: async () => true,
+          db: createDb({ issue, requestId: controlledPortal }) as any,
+          now: new Date("2026-07-26T09:00:00.000Z"),
+        },
+      }),
+    ).rejects.toMatchObject({ code: "LOAN_ACCESS_DENIED", status: 403 });
+
+    await expect(
+      verifyAuthoritativeReaderEntitlement({
+        patron: controlledPatron,
+        localLoanId: controlledLoan,
+        dependencies: {
+          client: clientFor([{ ...controlledUpstreamLoan, started_at: "not-a-date" }]),
+          validateMapping: async () => true,
+          db: createDb({ issue, requestId: controlledPortal }) as any,
+          now: controlledNow,
+        },
+      }),
+    ).rejects.toMatchObject({ code: "LOAN_ACCESS_DENIED", status: 403 });
+  });
 });

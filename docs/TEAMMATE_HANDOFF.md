@@ -57,7 +57,8 @@ RC7 is the required Digital Circulation plugin KPZ for controlled live work with
 - **Protected PDF proxy**: EbookContent metadata/content streamed through portal reader routes after authorization.
 - **PDF.js reader**: Vite-bundled worker; loads `/api/reader/:issueId/document` with session cookie plus in-memory reader bearer token.
 - **Request orchestration**: portal creates `EbookAccessRequest`, then calls plugin `POST /requests` with `portal_request_id = EbookAccessRequest.id`.
-- **Authoritative plugin loan synchronization**: when enabled, My Loans syncs from plugin `GET /patrons/{patron_id}/loans` into `KOHA_PLUGIN` shadows.
+- **Authoritative plugin loan synchronization**: when enabled, My Loans syncs from plugin `GET /patrons/{patron_id}/loans` into `KOHA_PLUGIN` shadows and links `EbookAccessRequest.issueId` to that shadow (null → repair; conflict → fail closed). Local request status is not rewritten by sync.
+- **Digital Circulation timestamps**: naive plugin timestamps are normalized to UTC at `KohaDigitalCirculationClient` (`digitalCirculationTimestamps.ts`); host timezone must not alter instants.
 - **Authoritative reader entitlement (Phase 4A)**: when `DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED=true`, KOHA_PLUGIN reader access requires fresh plugin loan-read verification and an opaque server-side entitlement proof. Default remains `false`.
 
 ---

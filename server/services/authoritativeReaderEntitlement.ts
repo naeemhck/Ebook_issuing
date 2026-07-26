@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { IssueAuthority, IssueStatus, type EbookIssue, type PrismaClient } from "@prisma/client";
 import { prisma } from "../db/prisma.js";
 import type { KohaDigitalCirculationClient } from "../koha/KohaDigitalCirculationClient.js";
+import { digitalCirculationTimestampMs } from "../koha/digitalCirculationTimestamps.js";
 import type { KohaDigitalLoan, SafePatronUser } from "../koha/kohaTypes.js";
 import {
   AUTHORITATIVE_LOAN_PAGE_CAP,
@@ -72,9 +73,11 @@ function patronNumber(value: string) {
 }
 
 function parseTimestamp(value: string, diagnostic: AuthoritativeEntitlementDiagnostic = "authoritative_entitlement_not_active") {
-  const ms = Date.parse(value);
-  if (Number.isNaN(ms)) deny(diagnostic);
-  return ms;
+  try {
+    return digitalCirculationTimestampMs(value);
+  } catch {
+    deny(diagnostic);
+  }
 }
 
 function sealEntitlement(input: {

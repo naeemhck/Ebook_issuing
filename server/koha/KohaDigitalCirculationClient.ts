@@ -1,6 +1,10 @@
 import { z } from "zod";
 import type { AppConfig } from "../config.js";
 import type { KohaClient } from "./KohaClient.js";
+import {
+  DigitalCirculationTimestampError,
+  normalizeDigitalCirculationTimestamp,
+} from "./digitalCirculationTimestamps.js";
 import type {
   KohaDigitalLoanListCommand,
   KohaDigitalLoanListErrorCode,
@@ -32,7 +36,15 @@ const successSchema = z.object({
     patron_id: positiveSafeInteger,
     biblio_id: positiveSafeInteger,
     status: z.literal("PENDING"),
-    requested_at: z.string().trim().min(1).refine(value => !Number.isNaN(Date.parse(value)), "must be a valid timestamp"),
+    requested_at: z.string().trim().min(1).transform((value, ctx) => {
+      try {
+        return normalizeDigitalCirculationTimestamp(value);
+      } catch (error) {
+        if (!(error instanceof DigitalCirculationTimestampError)) throw error;
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: "must be a valid timestamp" });
+        return z.NEVER;
+      }
+    }),
     row_version: positiveSafeInteger,
   }),
   idempotent_replay: z.boolean(),
@@ -47,8 +59,27 @@ const errorEnvelopeSchema = z.object({
   }),
 }).strict();
 
-const timestamp = z.string().trim().min(1).refine(value => !Number.isNaN(Date.parse(value)), "must be a valid timestamp");
-const nullableTimestamp = z.union([timestamp, z.null()]);
+const timestamp = z.string().trim().min(1).transform((value, ctx) => {
+  try {
+    return normalizeDigitalCirculationTimestamp(value);
+  } catch (error) {
+    if (!(error instanceof DigitalCirculationTimestampError)) throw error;
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "must be a valid timestamp" });
+    return z.NEVER;
+  }
+});
+const nullableTimestamp = z.union([
+  z.null(),
+  z.string().trim().min(1).transform((value, ctx) => {
+    try {
+      return normalizeDigitalCirculationTimestamp(value);
+    } catch (error) {
+      if (!(error instanceof DigitalCirculationTimestampError)) throw error;
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "must be a valid timestamp" });
+      return z.NEVER;
+    }
+  }),
+]);
 const nonnegativeSafeInteger = z.number()
   .refine(Number.isSafeInteger, "must be a safe integer")
   .refine(value => value >= 0, "must be nonnegative");

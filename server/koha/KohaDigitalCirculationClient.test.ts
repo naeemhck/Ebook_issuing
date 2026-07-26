@@ -62,7 +62,7 @@ function success(
       patron_id: command.patronId,
       biblio_id: command.biblioId,
       status: "PENDING",
-      requested_at: "2026-07-23T12:00:00Z",
+      requested_at: "2026-07-23T12:00:00.000Z",
       row_version: 1,
       ...requestChange,
     },
@@ -452,6 +452,28 @@ describe("listPatronDigitalLoans success and schema", () => {
     expect(result.response.loans[0].loan_id).toBe(1);
   });
 
+  it("normalizes live naive Digital Circulation timestamps to UTC at the client boundary", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(json(loanList([sampleLoan({
+      started_at: "2026-07-26 09:24:48",
+      due_at: "2026-08-09 09:24:48",
+      created_at: "2026-07-26 09:24:48",
+      updated_at: "2026-07-26 09:24:48",
+      returned_at: null,
+      revoked_at: null,
+      expired_at: null,
+    })])));
+    const result = await setup().client.listPatronDigitalLoans(loanCommand);
+    expect(result).toMatchObject({ ok: true });
+    if (!result.ok) throw new Error("expected success");
+    expect(result.response.loans[0]).toMatchObject({
+      started_at: "2026-07-26T09:24:48.000Z",
+      due_at: "2026-08-09T09:24:48.000Z",
+      created_at: "2026-07-26T09:24:48.000Z",
+      updated_at: "2026-07-26T09:24:48.000Z",
+      returned_at: null,
+    });
+  });
+
   it.each([
     ["unknown loan field", loanList([sampleLoan({ secret: "x" })])],
     ["unknown pagination field", { loans: [sampleLoan()], pagination: { page: 1, per_page: 100, total: 1, total_pages: 1, extra: 1 } }],
@@ -459,6 +481,7 @@ describe("listPatronDigitalLoans success and schema", () => {
     ["invalid status", loanList([sampleLoan({ status: "PENDING" })])],
     ["page mismatch", loanList([sampleLoan()], { page: 2, per_page: 100, total: 1, total_pages: 1 })],
     ["patron mismatch", loanList([sampleLoan({ patron_id: 99 })])],
+    ["malformed naive timestamp", loanList([sampleLoan({ started_at: "2026-02-30 00:00:00" })])],
     ["malformed JSON", "{broken"],
     ["non-json content type", new Response(JSON.stringify(loanList()), { status: 200, headers: { "Content-Type": "text/plain" } })],
   ])("rejects %s", async (_label, body) => {

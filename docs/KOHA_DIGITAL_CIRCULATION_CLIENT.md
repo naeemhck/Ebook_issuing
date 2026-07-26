@@ -63,6 +63,22 @@ access. Successful responses are identity-bound to the command, restricted to
 interest, invalid timestamps, and identity mismatches fail as
 `INVALID_UPSTREAM_RESPONSE`.
 
+### Timestamp normalization
+
+Every Digital Circulation request/loan timestamp is normalized at this client
+boundary (`server/koha/digitalCirculationTimestamps.ts`) before it is returned
+to services:
+
+| Wire form | Portal interpretation |
+|-----------|------------------------|
+| `YYYY-MM-DD HH:MM:SS` / `YYYY-MM-DDTHH:MM:SS` (+ optional fraction) | UTC wall clock → canonical `...Z` |
+| values with `Z` or `±HH:MM` | preserve the represented instant → canonical `...Z` |
+| null optional lifecycle fields | remain null |
+| malformed / impossible calendar | fail closed |
+
+Host OS timezone must not change authoritative instants. Downstream sync and
+entitlement must not reintroduce bare `Date.parse` on plugin wire strings.
+
 ## OAuth, timeout, and errors
 
 The client reuses `KohaClient.getServiceAccessToken`, including its cached and
