@@ -116,6 +116,33 @@ export type KohaDigitalRequestResult =
       retryable: boolean;
     };
 
+export type KohaDigitalRequestStatus = "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED" | "EXPIRED";
+
+export interface KohaDigitalRequestListItem {
+  request_id: number;
+  portal_request_id: string;
+  patron_id: number;
+  biblio_id: number;
+  status: KohaDigitalRequestStatus;
+  requested_at: string;
+  approved_at: string | null;
+  rejected_at: string | null;
+  expires_at: string | null;
+  row_version: number;
+  updated_at: string;
+}
+
+export interface KohaDigitalRequestListCommand {
+  patronId: number;
+  page: number;
+  perPage: number;
+  correlationId: string;
+}
+
+export type KohaDigitalRequestListResult =
+  | { ok: true; httpStatus: 200; response: { requests: KohaDigitalRequestListItem[]; pagination: KohaDigitalLoanListResponse["pagination"] } }
+  | { ok: false; httpStatus: number | null; code: KohaDigitalLoanListErrorCode; message: string; retryable: boolean };
+
 export type KohaDigitalLoanStatus =
   | "ACTIVE"
   | "RENEWAL_PENDING"

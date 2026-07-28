@@ -92,7 +92,8 @@ export async function requestJson<T>(path:string,init:RequestInit={}){
 }
 
 export type SessionState={authenticated:boolean;user:KohaPatron|{role:"LIBRARIAN";username:string}|null};
-export type ActiveIssueResult={hasActive:boolean;ebookRegistered:boolean;issue?:EbookIssue;ebook?:Ebook;request?:EbookAccessRequest|null};
+export type CatalogueState={state:"AVAILABLE_TO_REQUEST"|"REQUEST_PENDING"|"REQUEST_APPROVED_AWAITING_ISSUE"|"LOAN_ACTIVE"|"REQUEST_REJECTED"|"MAPPING_INVALID"|"STATE_UNAVAILABLE";label:string;canRequest:boolean;canViewMyEbooks:boolean;dueAt:string|null;renewalCount:number|null};
+export type ActiveIssueResult={hasActive:boolean;ebookRegistered:boolean;issue?:EbookIssue;ebook?:Ebook;catalogueState:CatalogueState};
 export type EbookRequestResult={success:true;state:"pending"|"active";message:string;request:EbookAccessRequest|null;issue?:EbookIssue};
 export type ReaderSession={token:string;readerToken:string;issueId:string;expiresAt:string;expires_at:number};
 export type Progress={locationType:string;locationValue:string;totalSeconds:number};

@@ -21,6 +21,9 @@ import type {
   KohaDigitalRequestErrorCode,
   KohaDigitalRequestResponse,
   KohaDigitalRequestResult,
+  KohaDigitalRequestListCommand,
+  KohaDigitalRequestListItem,
+  KohaDigitalRequestListResult,
 } from "./kohaTypes.js";
 
 const uuid = z.string().uuid();
@@ -128,6 +131,24 @@ const loanListResponseSchema = z.object({
     total: nonnegativeSafeInteger,
     total_pages: nonnegativeSafeInteger,
   }).strict(),
+}).strict();
+
+const requestListItemSchema = z.object({
+  request_id: positiveSafeInteger,
+  portal_request_id: uuid,
+  patron_id: positiveSafeInteger,
+  biblio_id: positiveSafeInteger,
+  status: z.enum(["PENDING", "APPROVED", "REJECTED", "CANCELLED", "EXPIRED"]),
+  requested_at: timestamp,
+  approved_at: nullableTimestamp.optional().default(null),
+  rejected_at: nullableTimestamp.optional().default(null),
+  expires_at: nullableTimestamp.optional().default(null),
+  row_version: positiveSafeInteger,
+  updated_at: timestamp,
+}).passthrough();
+const requestListResponseSchema = z.object({
+  data: z.array(requestListItemSchema),
+  pagination: loanListResponseSchema.shape.pagination,
 }).strict();
 
 const errorStatus = {
@@ -280,6 +301,12 @@ export class KohaDigitalCirculationClient {
       perPage: parsed.data.perPage!,
       correlationId: parsed.data.correlationId!,
     }, 0);
+  }
+
+  async listPatronDigitalRequests(command: KohaDigitalRequestListCommand): Promise<KohaDigitalRequestListResult> {
+    const parsed = loanListCommandSchema.safeParse(command);
+    if (!parsed.success) return { ok:false,httpStatus:null,code:"INVALID_INPUT",message:"The digital request list command is invalid.",retryable:false };
+    return this.sendRequestList(command, 0);
   }
 
   async returnLoan(command: KohaDigitalLoanReturnCommand): Promise<KohaDigitalLoanReturnResult> {
@@ -563,6 +590,33 @@ export class KohaDigitalCirculationClient {
       retryCount,
     });
     return result;
+  }
+
+  private async sendRequestList(command: KohaDigitalRequestListCommand,retryCount:0|1):Promise<KohaDigitalRequestListResult>{
+    const url=new URL(`${this.config.kohaApiUrl}${this.config.kohaDigitalCirculationRequestPath}`);
+    url.searchParams.set("patron_id",String(command.patronId));
+    url.searchParams.set("page",String(command.page));
+    url.searchParams.set("per_page",String(command.perPage));
+    url.searchParams.set("sort","request_id");
+    url.searchParams.set("direction","desc");
+    let response:Response;
+    try{
+      const token=await this.client.getServiceAccessToken();
+      response=await fetch(url.toString(),{headers:{Accept:"application/json",Authorization:`Bearer ${token}`,"X-Correlation-ID":command.correlationId},signal:AbortSignal.timeout(this.config.kohaFileRequestTimeoutMs)});
+    }catch{return{ok:false,httpStatus:null,code:"NETWORK_ERROR",message:"The Koha digital circulation service is unavailable.",retryable:true};}
+    if(response.status===401&&retryCount===0){this.client.clearServiceAccessToken();return this.sendRequestList(command,1);}
+    const raw=await this.parseJson(response);
+    if(response.status!==200){
+      const parsed=errorEnvelopeSchema.safeParse(raw);
+      const code=parsed.success?parsed.data.error.code:"INVALID_UPSTREAM_RESPONSE";
+      const safeCode=(code in loanListErrorStatus?code:"INVALID_UPSTREAM_RESPONSE") as KohaDigitalLoanListErrorCode;
+      return{ok:false,httpStatus:response.status,code:safeCode,message:"The authoritative request state is unavailable.",retryable:response.status>=500};
+    }
+    const parsed=requestListResponseSchema.safeParse(raw);
+    if(!parsed.success||parsed.data.pagination.page!==command.page||parsed.data.pagination.per_page!==command.perPage||parsed.data.data.some(item=>item.patron_id!==command.patronId)){
+      return{ok:false,httpStatus:200,code:"INVALID_UPSTREAM_RESPONSE",message:"Koha returned an invalid digital request response.",retryable:false};
+    }
+    return{ok:true,httpStatus:200,response:{requests:parsed.data.data as KohaDigitalRequestListItem[],pagination:{page:parsed.data.pagination.page!,per_page:parsed.data.pagination.per_page!,total:parsed.data.pagination.total!,total_pages:parsed.data.pagination.total_pages!}}};
   }
 
   private parseLoanListSuccess(

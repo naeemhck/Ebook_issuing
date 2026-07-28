@@ -66,7 +66,8 @@ describe("CUI and Junaid Zaidi Library student identity", () => {
 
   it("keeps approval requests and reader-session errors synchronized",()=>{
     expect(app).toContain('portalApi.requestEbook(selectedOpacBook.ebook_id)');
-    expect(app).toContain('setPatronEbookRequest(data.request)');
+    expect(app).toContain("await checkActiveLoan(selectedOpacBook.ebook_id)");
+    expect(app).not.toContain("patronEbookRequest");
     expect(app).toContain("setLoanStatusMsg(null)");
     expect(app).toContain("readerLoading) return");
     expect(app).toContain("data.issueId===active.issue.issue_id");

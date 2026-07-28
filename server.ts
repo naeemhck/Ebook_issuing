@@ -40,6 +40,7 @@ import {
 import { returnAuthoritativePatronLoan } from "./server/services/authoritativePatronReturnService.js";
 import { renewAuthoritativePatronLoan } from "./server/services/authoritativePatronRenewalService.js";
 import type { SafePatronUser } from "./server/koha/kohaTypes.js";
+import { getCatalogueState } from "./server/services/catalogueStateService.js";
 
 /** Patron return accepts an empty body only — never browser-supplied patron/plugin identities. */
 const patronLoanReturnBody = z.union([z.undefined(), z.null(), z.object({}).strict()]);
@@ -140,7 +141,12 @@ export async function createApp(config:AppConfig=loadConfig(),options:{memorySes
     });
     r.json({success:true,loan:result.normalized});
   }catch(error){n(error);}});
-  app.get("/api/issues/check-active",requirePatron,async(q,r,n)=>{try{const user=q.session.user as SafePatronUser;const ebook=await ebookRepository.get(String(q.query.ebook_id??""));if(!ebook)return r.json({hasActive:false,ebookRegistered:false,request:null});const request=await prisma.ebookAccessRequest.findFirst({where:{ebookId:ebook.id,kohaPatronId:Number(user.kohaPatronId)},include:{ebook:true,issue:{include:{ebook:true}}},orderBy:{requestedAt:"desc"}});const issue=await prisma.ebookIssue.findFirst({where:{ebookId:ebook.id,kohaPatronId:Number(user.kohaPatronId)},orderBy:{issuedAt:"desc"}});if(!issue)return r.json({hasActive:false,ebookRegistered:true,ebook:ebookJson(ebook),request:request?ebookRequestJson(request):null});try{const verified=await resolvePluginEntitlement(user,issue.id,ebook.id,validateLoanMapping);const access=await authorizeLoanAccess({loanId:issue.id,patronId:user.kohaPatronId,ebookId:ebook.id,validateMapping:validateLoanMapping,pluginReaderEnabled:config.digitalCirculationPluginReaderEnabled,verifiedEntitlement:verified,assertVerifiedEntitlement:assertVerifiedAuthoritativeEntitlement});return r.json({hasActive:true,issue:issueJson(access.loan),ebookRegistered:true,ebook:ebookJson(ebook),request:request?ebookRequestJson(request):null});}catch(error){if(error instanceof LoanAccessError&&["RETURNED","EXPIRED","INVALID_MAPPING","AUTHORITATIVE_ACCESS_NOT_ENABLED"].includes(error.reason))return r.json({hasActive:false,issue:issueJson(issue),ebookRegistered:true,ebook:ebookJson(ebook),request:request?ebookRequestJson(request):null});throw error;}}catch(e){n(e);}});
+  app.get("/api/issues/check-active",requirePatron,async(q,r,n)=>{try{
+    const user=q.session.user as SafePatronUser;const ebook=await ebookRepository.get(String(q.query.ebook_id??""));
+    if(!ebook)return r.json({hasActive:false,ebookRegistered:false,catalogueState:{state:"STATE_UNAVAILABLE",label:"State unavailable",canRequest:false,canViewMyEbooks:false,dueAt:null,renewalCount:null}});
+    const state=await getCatalogueState({patron:user,ebookId:ebook.id,biblioId:ebook.kohaBiblioId,client:digitalCirculation,pluginRequestsEnabled:config.digitalCirculationPluginRequestsEnabled,pluginLoansEnabled:config.digitalCirculationPluginLoansEnabled,pluginReaderEnabled:config.digitalCirculationPluginReaderEnabled,pluginReturnsEnabled:config.digitalCirculationPluginReturnsEnabled,pluginRenewalsEnabled:config.digitalCirculationPluginRenewalsEnabled===true,validateMapping:validateLoanMapping});
+    return r.json({hasActive:state.state==="LOAN_ACTIVE",issue:state.issue?issueJson(state.issue):undefined,ebookRegistered:true,ebook:ebookJson(ebook),catalogueState:{...state,issue:undefined}});
+  }catch(e){n(e);}});
   const createRequest=createEbookRequestHandler({
     digitalCirculationPluginRequestsEnabled:config.digitalCirculationPluginRequestsEnabled,
     getLegacyEbook:ebookRepository.get,

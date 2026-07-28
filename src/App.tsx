@@ -26,13 +26,13 @@ import {
   ChevronLeft,
   ChevronRight
 } from "lucide-react";
-import { Ebook, EbookAccessRequest, EbookIssue, ReadingHistory, DownloadLog, KohaPatron, CatalogSearchResult, MyEbookLoan } from "./types";
+import { Ebook, EbookIssue, ReadingHistory, DownloadLog, KohaPatron, CatalogSearchResult, MyEbookLoan } from "./types";
 import { MyEbooks } from "./components/MyEbooks";
 import { StudentDashboard } from "./components/StudentDashboard";
 import { AdminStatusBadge } from "./components/admin/AdminStatusBadge";
 import { LibrarianPageHeader } from "./components/admin/LibrarianPageHeader";
 import { useAccessibleDialog } from "./components/admin/useAccessibleDialog";
-import { ApiError, catalogSearchMessage, diagnosticReason, isAbortError, loanListMessage, loginMessage, patronSessionIsInvalid, patronSessionIsValid, portalApi, readerSessionMessage, readOpacDestination, safeInternalDestination, safeMessage } from "./api/portalApi";
+import { ApiError, catalogSearchMessage, diagnosticReason, isAbortError, loanListMessage, loginMessage, patronSessionIsInvalid, patronSessionIsValid, portalApi, readerSessionMessage, readOpacDestination, safeInternalDestination, safeMessage, type CatalogueState } from "./api/portalApi";
 import comsatsLogo from "./assets/comsats-logo.png";
 
 const PdfReader=lazy(()=>import("./components/PdfReader").then(module=>({default:module.PdfReader})));
@@ -100,7 +100,9 @@ export default function App() {
   const [selectedOpacBook, setSelectedOpacBook] = useState<Ebook | null>(null);
   const [selectedCatalogResult, setSelectedCatalogResult] = useState<CatalogSearchResult | null>(null);
   const [patronActiveLoan, setPatronActiveLoan] = useState<EbookIssue | null>(null);
-  const [patronEbookRequest, setPatronEbookRequest] = useState<EbookAccessRequest | null>(null);
+  const [catalogueState,setCatalogueState]=useState<CatalogueState|null>(null);
+  const catalogueStateController=useRef<AbortController>();
+  const catalogueStateSequence=useRef(0);
   const [loanStatusMsg, setLoanStatusMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [opacState, setOpacState] = useState<"idle"|"login-required"|"resolving"|"available"|"unavailable">("idle");
   const [opacError, setOpacError] = useState("");
@@ -304,17 +306,20 @@ export default function App() {
   // Sign out patron
   const handlePatronLogout = async () => {
     try { await logout(); } catch (error) { triggerNotification(error instanceof Error ? error.message : "Logout failed.", "error"); }
-    finally { setCurrentPatron(null); setPatronActiveLoan(null);setPatronEbookRequest(null);setMyLoans([]);setMyLoansError(""); setReaderToken("");setActiveReaderEbook(null);setActiveReaderIssue(null);setLoginCardnumber(""); setLoginPassword(""); setLoginError(""); setSelectedOpacBook(null);setSelectedCatalogResult(null); setPortalMode("student");setActiveTab("catalog");window.history.replaceState(null,"","/catalogue"); }
+    finally { catalogueStateController.current?.abort();setCurrentPatron(null);setPatronActiveLoan(null);setCatalogueState(null);setMyLoans([]);setMyLoansError("");setReaderToken("");setActiveReaderEbook(null);setActiveReaderIssue(null);setLoginCardnumber("");setLoginPassword("");setLoginError("");setSelectedOpacBook(null);setSelectedCatalogResult(null);setPortalMode("student");setActiveTab("catalog");window.history.replaceState(null,"","/catalogue"); }
   };
 
   // Check if current patron has an active loan for this book
   const checkActiveLoan = async (biblioId: string) => {
+    catalogueStateController.current?.abort();const controller=new AbortController();catalogueStateController.current=controller;const sequence=++catalogueStateSequence.current;
     try {
-      const data=await portalApi.activeIssue(biblioId);setPatronActiveLoan(data.hasActive&&data.issue?data.issue:null);setPatronEbookRequest(data.request??null);
+      const data=await portalApi.activeIssue(biblioId,controller.signal);if(sequence!==catalogueStateSequence.current)return;setPatronActiveLoan(data.hasActive&&data.issue?data.issue:null);setCatalogueState(data.catalogueState);
     } catch (err) {
-      setLoanStatusMsg({type:"error",text:safeMessage(err,"The current issue status could not be loaded.")});
+      if(isAbortError(err)||sequence!==catalogueStateSequence.current)return;setLoanStatusMsg({type:"error",text:safeMessage(err,"The current issue status could not be loaded.")});
     }
   };
+
+  useEffect(()=>{if(!currentPatron||!selectedOpacBook||activeTab!=="catalog")return;void checkActiveLoan(selectedOpacBook.ebook_id);const onFocus=()=>void checkActiveLoan(selectedOpacBook.ebook_id);window.addEventListener("focus",onFocus);return()=>{window.removeEventListener("focus",onFocus);catalogueStateController.current?.abort();};},[currentPatron?.kohaPatronId,selectedOpacBook?.ebook_id,activeTab,routeRevision]);
 
   // Submit an approval request; only a librarian approval can create the digital loan.
   const issueEbookLoan = async () => {
@@ -322,7 +327,7 @@ export default function App() {
     setLoanStatusMsg(null);
     setIssueSubmitting(true);
     try {
-      const data=await portalApi.requestEbook(selectedOpacBook.ebook_id);setPatronActiveLoan(data.state==="active"&&data.issue?data.issue:null);setPatronEbookRequest(data.request);setReaderError("");setOpacError("");setOpacState("available");setLoanStatusMsg({type:"success",text:data.message});triggerNotification(data.message);if(data.state==="active")void fetchMyLoans();
+      const data=await portalApi.requestEbook(selectedOpacBook.ebook_id);setPatronActiveLoan(data.state==="active"&&data.issue?data.issue:null);setCatalogueState(data.state==="active"?{state:"LOAN_ACTIVE",label:"View in My eBooks",canRequest:false,canViewMyEbooks:true,dueAt:data.issue?.expires_at??null,renewalCount:null}:{state:"REQUEST_PENDING",label:"Waiting for librarian approval",canRequest:false,canViewMyEbooks:false,dueAt:null,renewalCount:null});setReaderError("");setOpacError("");setOpacState("available");setLoanStatusMsg({type:"success",text:data.message});triggerNotification(data.message);await checkActiveLoan(selectedOpacBook.ebook_id);if(data.state==="active")void fetchMyLoans();
     } catch (err) {
       setLoanStatusMsg({type:"error",text:safeMessage(err,"The eBook request could not be submitted.")});if(err instanceof ApiError&&err.status===401){const session=await portalApi.session().catch(()=>undefined);if(patronSessionIsInvalid(session))setCurrentPatron(null);}
     } finally{setIssueSubmitting(false);}
@@ -333,7 +338,7 @@ export default function App() {
     if(returnSubmitting||(!confirmed&&!window.confirm("Return this eBook now? Reader access will end immediately.")))return;
     setReturnSubmitting(true);
     try {
-      const data=await portalApi.returnIssue(issueId);setPatronActiveLoan(data.issue);setReaderToken("");setActiveReaderEbook(null);setActiveReaderIssue(null);setActiveTab("catalog");triggerNotification("eBook returned. Reader access has ended.");
+      const data=await portalApi.returnIssue(issueId);setPatronActiveLoan(data.issue);setReaderToken("");setActiveReaderEbook(null);setActiveReaderIssue(null);setActiveTab("catalog");if(selectedOpacBook)await checkActiveLoan(selectedOpacBook.ebook_id);triggerNotification("eBook returned. Reader access has ended.");
     } catch (err) {
       triggerNotification(safeMessage(err,"The eBook could not be returned."),"error");
     } finally{setReturnSubmitting(false);}
@@ -1214,51 +1219,31 @@ export default function App() {
                           </div>
 
                           <div className="border-t border-black/10 pt-4">
-                            {patronActiveLoan?.status === "ACTIVE" ? (
+                            {catalogueState?.state === "LOAN_ACTIVE" ? (
                               <div className="bg-green-50 border-2 border-green-300 p-5 space-y-4">
                                 <h4 className="font-serif font-black text-lg text-green-950 flex items-center gap-2">
                                   <CheckCircle className="w-5 h-5 text-green-600" />
                                   Active eBook loan
                                 </h4>
-                                <p className="text-xs font-mono text-green-900">
-                                  Expires: <strong>{new Date(patronActiveLoan.expires_at).toLocaleString()}</strong>
-                                </p>
-                                <div className="flex gap-3">
-                                  <button
-                                    onClick={startReadingEbook}
-                                    disabled={readerLoading}
-                                    className="bg-green-700 hover:bg-green-800 text-white font-serif font-black text-base px-6 py-3 flex items-center gap-2"
-                                  >
-                                    <BookOpen className="w-5 h-5" />
-                                    {readerLoading ? "Opening reader..." : "Continue Reading"}
-                                  </button>
-                                  <button
-                                    onClick={() => returnEbookLoan(patronActiveLoan.issue_id, false)}
-                                    disabled={returnSubmitting}
-                                    className="border border-green-300 text-green-800 hover:bg-green-100 disabled:opacity-50 font-mono text-xs uppercase px-4"
-                                  >
-                                    {returnSubmitting?"Returning…":"Return eBook"}
-                                  </button>
-                                </div>
+                                {catalogueState.dueAt&&<p className="text-xs font-mono text-green-900">Due: <strong>{new Date(catalogueState.dueAt).toLocaleString()}</strong></p>}
+                                <button type="button" onClick={()=>navigateStudent("loans")} className="bg-green-700 hover:bg-green-800 text-white font-serif font-black text-base px-6 py-3 inline-flex items-center gap-2"><BookOpen className="w-5 h-5" />View in My eBooks</button>
                               </div>
                             ) : (
                               <div className="space-y-4">
-                                {patronEbookRequest?.status === "pending" && <div role="status" className="border-2 border-amber-300 bg-amber-50 p-5"><h4 className="font-serif text-lg font-black text-amber-950">Pending Librarian Approval</h4><p className="mt-2 text-xs font-mono text-amber-900">Requested {new Date(patronEbookRequest.requested_at).toLocaleString()}. Reader access will become available only after approval.</p><button type="button" onClick={()=>checkActiveLoan(selectedOpacBook.ebook_id)} className="cui-secondary-button mt-3">Check Status</button></div>}
-                                {patronEbookRequest?.status === "rejected" && <div role="status" className="border border-red-300 bg-red-50 p-4 text-sm text-red-950"><strong>Request Rejected</strong>{patronEbookRequest.rejection_reason&&<p className="mt-1">{patronEbookRequest.rejection_reason}</p>}</div>}
-                                {patronActiveLoan?.status === "RETURNED" && <p role="status" className="text-xs font-mono font-bold text-amber-900 bg-amber-50 border border-amber-200 p-3">This issue was returned. Reader access has ended.</p>}
-                                {patronActiveLoan?.status === "EXPIRED" && <p role="status" className="text-xs font-mono font-bold text-red-900 bg-red-50 border border-red-200 p-3">This issue has expired. Reader access has ended.</p>}
-                                <p className="text-xs font-mono text-black/60 leading-relaxed">
-                                  {patronEbookRequest?.status === "pending" ? "Your request is awaiting a librarian decision." : "No active loan was found. Request librarian approval to access this eBook."}
-                                </p>
-                                <button
+                                {catalogueState?.state==="REQUEST_PENDING"&&<div role="status" aria-live="polite" className="border-2 border-amber-300 bg-amber-50 p-5"><h4 className="font-serif text-lg font-black text-amber-950">Pending Librarian Approval</h4><p className="mt-2 text-xs font-mono text-amber-900">Your request is awaiting a librarian decision.</p><button type="button" onClick={()=>checkActiveLoan(selectedOpacBook.ebook_id)} className="cui-secondary-button mt-3">Check Status</button></div>}
+                                {catalogueState?.state==="REQUEST_APPROVED_AWAITING_ISSUE"&&<div role="status" aria-live="polite" className="border-2 border-blue-300 bg-blue-50 p-5"><h4 className="font-serif text-lg font-black text-blue-950">Approved — awaiting issuance</h4><p className="mt-2 text-xs font-mono text-blue-900">Your request is approved and awaiting issuance.</p></div>}
+                                {catalogueState?.state==="REQUEST_REJECTED"&&<div role="status" className="border border-red-300 bg-red-50 p-4 text-sm text-red-950"><strong>Request Rejected</strong></div>}
+                                {(catalogueState?.state==="MAPPING_INVALID"||catalogueState?.state==="STATE_UNAVAILABLE"||!catalogueState)&&<div role="status" aria-live="polite" className="border border-slate-300 bg-slate-50 p-4 text-sm text-slate-700">Current eBook availability could not be confirmed.</div>}
+                                {catalogueState?.canRequest&&<><p className="text-xs font-mono text-black/60 leading-relaxed">No active loan was found. Request librarian approval to access this eBook.</p><button
                                   id="btn-issue-ebook"
+                                  aria-label="Request eBook"
                                   onClick={issueEbookLoan}
-                                  disabled={issueSubmitting||patronEbookRequest?.status==="pending"}
+                                  disabled={issueSubmitting}
                                   className="py-3 px-8 bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50 font-serif font-black text-xl tracking-tight flex items-center gap-2"
                                 >
                                   <TrendingUp className="w-5 h-5" />
-                                  {issueSubmitting?"Submitting Request...":patronEbookRequest?.status==="pending"?"Pending Librarian Approval":patronEbookRequest?.status==="rejected"?"Request Again":"Request eBook"}
-                                </button>
+                                  {issueSubmitting?"Submitting Request...":"Request eBook"}
+                                </button></>}
                               </div>
                             )}
                           </div>
