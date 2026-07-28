@@ -1,4 +1,4 @@
-import { AccessEventType, AccessResult, EbookStatus, IssueStatus, Prisma } from "@prisma/client";
+import { AccessEventType, AccessResult, EbookStatus, IssueAuthority, IssueStatus, Prisma } from "@prisma/client";
 import { prisma } from "../db/prisma.js";
 import type { SafePatronUser } from "../koha/kohaTypes.js";
 import { returnLoan } from "./loanLifecycleService.js";
@@ -8,14 +8,15 @@ export async function createIssueInTransaction(tx: Prisma.TransactionClient, ebo
   if (!ebook) throw new LendingError("EBOOK_NOT_FOUND", 404, "eBook is not registered.");
   if (ebook.status !== EbookStatus.ACTIVE) throw new LendingError("EBOOK_NOT_AVAILABLE", 409, "This eBook is not available for issue.");
   const now = new Date();
-  await tx.ebookIssue.updateMany({ where: { ebookId, status: IssueStatus.ACTIVE, expiresAt: { lte: now } }, data: { status: IssueStatus.EXPIRED } });
+  // Local issuance only considers LOCAL authority rows. Plugin shadows never consume local licenses.
+  await tx.ebookIssue.updateMany({ where: { ebookId, authority: IssueAuthority.LOCAL, status: IssueStatus.ACTIVE, expiresAt: { lte: now } }, data: { status: IssueStatus.EXPIRED, expiredAt: now } });
   const patronId = Number(user.kohaPatronId); if (!Number.isSafeInteger(patronId)) throw new LendingError("INVALID_PATRON", 400, "Koha patron ID is invalid.");
-  const existing = await tx.ebookIssue.findFirst({ where: { ebookId, kohaPatronId: patronId, status: IssueStatus.ACTIVE, expiresAt: { gt: now } } }); if (existing) return existing;
-  const count = await tx.ebookIssue.count({ where: { ebookId, status: IssueStatus.ACTIVE, expiresAt: { gt: now } } });
+  const existing = await tx.ebookIssue.findFirst({ where: { ebookId, kohaPatronId: patronId, authority: IssueAuthority.LOCAL, status: IssueStatus.ACTIVE, expiresAt: { gt: now } } }); if (existing) return existing;
+  const count = await tx.ebookIssue.count({ where: { ebookId, authority: IssueAuthority.LOCAL, status: IssueStatus.ACTIVE, expiresAt: { gt: now } } });
   if (count >= ebook.maxConcurrentLoans) throw new LendingError("NO_LICENSE_AVAILABLE", 409, "No digital copy is currently available.");
   const departments = ebook.accessPolicy?.allowedDepartments ?? ["All"];
   if (!departments.includes("All") && !departments.includes(user.department)) throw new LendingError("FORBIDDEN", 403, "Your department is not permitted by this eBook's access policy.");
-  const issue = await tx.ebookIssue.create({ data: { ebookId, kohaPatronId: patronId, patronNameSnapshot: `${user.firstname} ${user.surname}`.trim(), patronCategoryCodeSnapshot: user.categoryCode, departmentSnapshot: user.department, branchCodeSnapshot: user.branchCode, expiresAt: new Date(now.getTime() + (ebook.accessPolicy?.loanDays ?? ebook.loanDays) * 86400000) } });
+  const issue = await tx.ebookIssue.create({ data: { ebookId, kohaPatronId: patronId, patronNameSnapshot: `${user.firstname} ${user.surname}`.trim(), patronCategoryCodeSnapshot: user.categoryCode, departmentSnapshot: user.department, branchCodeSnapshot: user.branchCode, expiresAt: new Date(now.getTime() + (ebook.accessPolicy?.loanDays ?? ebook.loanDays) * 86400000), authority: IssueAuthority.LOCAL } });
   await tx.accessEvent.create({ data: { issueId: issue.id, ebookId, kohaPatronId: patronId, eventType: AccessEventType.ISSUE_CREATED, result: AccessResult.ALLOWED } }); return issue;
 }
 export async function createIssue(ebookId: string, user: SafePatronUser) {

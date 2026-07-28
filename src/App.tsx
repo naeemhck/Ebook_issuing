@@ -29,6 +29,9 @@ import {
 import { Ebook, EbookAccessRequest, EbookIssue, ReadingHistory, DownloadLog, KohaPatron, CatalogSearchResult, MyEbookLoan } from "./types";
 import { MyEbooks } from "./components/MyEbooks";
 import { StudentDashboard } from "./components/StudentDashboard";
+import { AdminStatusBadge } from "./components/admin/AdminStatusBadge";
+import { LibrarianPageHeader } from "./components/admin/LibrarianPageHeader";
+import { useAccessibleDialog } from "./components/admin/useAccessibleDialog";
 import { ApiError, catalogSearchMessage, diagnosticReason, isAbortError, loanListMessage, loginMessage, patronSessionIsInvalid, patronSessionIsValid, portalApi, readerSessionMessage, readOpacDestination, safeInternalDestination, safeMessage } from "./api/portalApi";
 import comsatsLogo from "./assets/comsats-logo.png";
 
@@ -103,6 +106,10 @@ export default function App() {
   const [opacError, setOpacError] = useState("");
   const [issueSubmitting, setIssueSubmitting] = useState(false);
   const [returnSubmitting, setReturnSubmitting] = useState(false);
+  const [adminRevokeIssue, setAdminRevokeIssue] = useState<EbookIssue | null>(null);
+  const adminRevokeCancelRef = useRef<HTMLButtonElement>(null);
+  const closeAdminRevoke = () => { if (!returnSubmitting) setAdminRevokeIssue(null); };
+  const adminRevokeDialogRef = useAccessibleDialog(!!adminRevokeIssue, closeAdminRevoke, returnSubmitting, adminRevokeCancelRef);
   const [myLoans,setMyLoans]=useState<MyEbookLoan[]>([]);
   const [myLoansLoading,setMyLoansLoading]=useState(false);
   const [myLoansError,setMyLoansError]=useState("");
@@ -178,7 +185,7 @@ export default function App() {
     }, 4000);
   };
 
-  async function fetchMyLoans(){if(!currentPatron)return;setMyLoansLoading(true);setMyLoansError("");try{const response=await portalApi.myLoans();setMyLoans(response.loans);}catch(error){if(error instanceof ApiError&&error.status===401){const session=await portalApi.session().catch(()=>undefined);if(patronSessionIsValid(session)){setCurrentPatron(session.user);setMyLoansError("Your eBook loans could not be loaded. Please try again.");return;}if(!patronSessionIsInvalid(session)){setMyLoansError("Your eBook loans could not be loaded because the session could not be verified. Please try again.");return;}setCurrentPatron(null);setActiveTab("catalog");setLoginError("Your session has expired. Please sign in again.");return;}setMyLoansError(loanListMessage(error));}finally{setMyLoansLoading(false);}}
+  async function fetchMyLoans(){if(!currentPatron)return;setMyLoansLoading(true);setMyLoansError("");try{const response=await portalApi.myLoans();setMyLoans(response.loans);}catch(error){if(error instanceof ApiError&&error.status===401){const session=await portalApi.session().catch(()=>undefined);if(patronSessionIsValid(session)){setCurrentPatron(current=>current&&current.kohaPatronId===session.user.kohaPatronId?current:session.user);setMyLoansError("Your eBook loans could not be loaded. Please try again.");return;}if(!patronSessionIsInvalid(session)){setMyLoansError("Your eBook loans could not be loaded because the session could not be verified. Please try again.");return;}setCurrentPatron(null);setActiveTab("catalog");setLoginError("Your session has expired. Please sign in again.");return;}setMyLoansError(loanListMessage(error));}finally{setMyLoansLoading(false);}}
   const navigateStudent=(tab:"dashboard"|"catalog"|"loans")=>{setActiveTab(tab);const target=tab==="dashboard"?"/dashboard":tab==="loans"?"/my-ebooks":"/catalogue";if(tab!=="catalog"){setSelectedOpacBook(null);setSelectedCatalogResult(null);}if(window.location.pathname!==target||window.location.search)window.history.pushState(null,"",target);};
   const navigateAdmin=(tab:string)=>{setActiveTab(tab);const target=tab==="admin-ebooks"?"/admin/ebooks":"/";if(window.location.pathname!==target||window.location.search)window.history.pushState(null,"",target);};
 
@@ -321,8 +328,8 @@ export default function App() {
   };
 
   // Return loan early (Librarian or student can return)
-  const returnEbookLoan = async (issueId: string, refreshTabAfter: boolean = true) => {
-    if(returnSubmitting||!window.confirm("Return this eBook now? Reader access will end immediately."))return;
+  const returnEbookLoan = async (issueId: string, refreshTabAfter: boolean = true, confirmed = false) => {
+    if(returnSubmitting||(!confirmed&&!window.confirm("Return this eBook now? Reader access will end immediately.")))return;
     setReturnSubmitting(true);
     try {
       const data=await portalApi.returnIssue(issueId);setPatronActiveLoan(data.issue);setReaderToken("");setActiveReaderEbook(null);setActiveReaderIssue(null);setActiveTab("catalog");triggerNotification("eBook returned. Reader access has ended.");
@@ -496,234 +503,173 @@ export default function App() {
         <div id="admin-portal" className="flex-1 flex flex-col lg:flex-row">
           {!adminAuthenticated ? (
             /* Admin Login Screen */
-            <div className="flex-1 flex items-center justify-center p-8 bg-[#F9F7F2]">
-              <div className="w-full max-w-md">
+            <main className="cui-admin-login flex flex-1 items-center justify-center">
+              <div className="w-full max-w-lg">
                 <button
-                  onClick={() => setPortalMode("landing")}
-                  className="flex items-center gap-2 text-xs font-mono uppercase text-black/50 hover:text-black mb-8 transition-colors"
+                  type="button"
+                  onClick={() => setPortalMode("student")}
+                  className="cui-text-button mb-6 px-0"
                 >
-                  <ChevronLeft className="w-4 h-4" />
-                  Back to Portal Selection
+                  <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                  Back to Student Portal
                 </button>
 
-                <div className="bg-white border-4 border-black p-8 space-y-6">
+                <div className="cui-admin-login-brand"><img src={comsatsLogo} alt="COMSATS University Islamabad" /><div className="cui-brand-copy"><span className="cui-institution">COMSATS University Islamabad</span><span className="cui-library">Junaid Zaidi Library</span><span className="cui-product">Librarian eBook Portal</span></div></div>
+                <section className="cui-login-card space-y-6 p-6 sm:p-8" aria-labelledby="librarian-login-title">
                   <div>
-                    <div className="w-12 h-12 bg-amber-500 flex items-center justify-center mb-4">
-                      <Settings className="w-6 h-6 text-black" />
-                    </div>
-                    <h2 className="text-4xl font-serif font-black tracking-tight">Librarian Login</h2>
-                    <p className="text-xs font-mono text-black/50 mt-1 uppercase tracking-wider">
-                      Authenticate with your Koha staff credentials
-                    </p>
+                    <p className="cui-eyebrow">Library staff access</p>
+                    <h1 id="librarian-login-title" className="mt-2 font-serif text-4xl font-black text-[#062d4f]">Librarian Login</h1>
+                    <p className="mt-2 text-sm text-slate-600">Sign in with your authorized Koha staff account to manage requests and digital lending.</p>
                   </div>
 
                   {adminLoginError && (
-                    <div className="bg-red-50 border border-red-300 text-red-900 p-3 text-xs font-mono font-bold">
-                      {adminLoginError}
-                    </div>
+                    <div role="alert" className="cui-admin-alert cui-admin-alert-error"><AlertTriangle className="h-5 w-5 shrink-0" aria-hidden="true" /><p>{adminLoginError}</p></div>
                   )}
 
-                  <form onSubmit={handleAdminLogin} className="space-y-4">
+                  <form onSubmit={handleAdminLogin} className="space-y-5">
                     <div>
-                      <label className="block text-[10px] font-mono font-bold uppercase tracking-wider mb-1.5">Koha Staff Username</label>
+                      <label htmlFor="admin-username" className="cui-label">Koha staff username</label>
                       <input
                         id="admin-username"
                         type="text"
                         value={adminLoginUser}
                         onChange={(e) => setAdminLoginUser(e.target.value)}
-                        placeholder="Koha staff username"
-                        className="w-full bg-white border border-black p-3 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-black"
+                        name="koha-staff-username"
+                        placeholder="Enter your staff username"
+                        className="cui-input"
                         required
+                        autoComplete="username"
                         autoFocus
                       />
                     </div>
                     <div>
-                      <label className="block text-[10px] font-mono font-bold uppercase tracking-wider mb-1.5">Password</label>
+                      <label htmlFor="admin-password" className="cui-label">Password</label>
                       <input
                         id="admin-password"
                         type="password"
                         value={adminLoginPass}
                         onChange={(e) => setAdminLoginPass(e.target.value)}
-                        placeholder="••••••••••••"
-                        className="w-full bg-white border border-black p-3 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-black"
+                        placeholder="Enter your password"
+                        name="koha-staff-password"
+                        className="cui-input"
                         required
+                        autoComplete="current-password"
                       />
                     </div>
                     <button
                       id="btn-admin-login"
                       type="submit"
                       disabled={isAdminLoggingIn}
-                      className="w-full py-4 bg-[#121212] text-white hover:bg-black font-mono text-sm uppercase font-bold tracking-widest transition-colors disabled:opacity-60"
+                      className="cui-primary-button flex w-full items-center justify-center gap-2"
                     >
-                      {isAdminLoggingIn ? "Verifying with Koha..." : "Unlock Librarian Console"}
+                      {isAdminLoggingIn && <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />}{isAdminLoggingIn ? "Verifying with Koha…" : "Sign in to Librarian Portal"}
                     </button>
                   </form>
-                  <p className="text-[10px] font-mono text-black/40 text-center">
-                    Uses your Koha staff account credentials (same as Koha Staff Interface login)
-                  </p>
-                </div>
+                  <p className="border-t border-slate-200 pt-4 text-center text-xs text-slate-500">Authentication is verified by Koha. Your password is not stored by the portal.</p>
+                </section>
               </div>
-            </div>
+            </main>
           ) : (
             /* Admin Dashboard (authenticated) */
-            <div id="admin-layout" className="flex flex-col lg:flex-row flex-1">
-
-              {/* Admin Sidebar */}
-              <aside id="admin-sidebar" className="w-full lg:w-72 bg-[#121212] text-white flex flex-col p-6 shrink-0 justify-between">
-                <div>
-                  <div className="mb-8 mt-1">
-                    <h1 className="text-2xl font-serif font-black tracking-tight leading-none">
-                      KOHA <span className="text-xs font-mono font-bold tracking-widest text-white/40 block mt-0.5">LIBRARIAN CONSOLE</span>
-                    </h1>
-                    <div className="flex items-center gap-2 mt-3">
-                      <span className="w-2.5 h-2.5 rounded-full bg-green-500 animate-pulse"></span>
-                      <span className="text-[10px] font-mono uppercase text-white/50">
-                        Protected content
-                      </span>
-                    </div>
-                  </div>
-
-                  <nav className="space-y-1">
-                    {([
-                      { id: "dashboard", label: "Dashboard", Icon: TrendingUp },
-                      { id: "admin-ebooks", label: "eBook Administration", Icon: ShieldCheck },
-                      { id: "ebook-requests", label: "eBook Requests", Icon: CheckCircle },
-                      { id: "circulation", label: "Circulation Logs", Icon: RefreshCw },
-                      { id: "reports", label: "Audits & Reports", Icon: FileText },
-                      { id: "config", label: "Koha REST Setup", Icon: Settings },
-                    ] as const).map(({ id, label, Icon }) => (
-                      <button
-                        key={id}
-                        id={`nav-btn-${id}`}
-                        onClick={() => navigateAdmin(id)}
-                        className={`w-full text-left px-4 py-3 font-mono text-sm font-bold uppercase tracking-wider transition-all flex items-center gap-3 ${
-                          activeTab === id
-                            ? "bg-amber-500 text-black"
-                            : "text-white/60 hover:text-white hover:bg-white/10"
-                        }`}
-                      >
-                        <Icon className="w-4 h-4" />
-                        {label}
-                      </button>
-                    ))}
-                  </nav>
-                </div>
-
-                <div className="border-t border-white/10 pt-4 space-y-3">
-                  <div className="text-[10px] font-mono uppercase text-white/30">Logged in as</div>
-                  <div className="text-sm font-mono font-bold text-white truncate">{adminLoginUser}</div>
-                  <button
-                    id="btn-admin-logout"
-                    onClick={handleAdminLogout}
-                    className="w-full flex items-center gap-2 text-red-400 hover:text-red-300 font-mono text-xs uppercase font-bold transition-colors py-2"
-                  >
-                    <LogOut className="w-4 h-4" />
-                    Sign Out
-                  </button>
-                </div>
-              </aside>
+            <div id="admin-layout" className="cui-admin-shell flex min-h-screen flex-1 flex-col">
+              <header className="cui-header">
+                <div className="flex min-w-0 items-center gap-3"><img src={comsatsLogo} alt="COMSATS University Islamabad" className="cui-logo" /><div className="cui-brand-copy"><span className="cui-institution">COMSATS University Islamabad</span><span className="cui-library">Junaid Zaidi Library</span><span className="cui-product">Librarian eBook Portal</span></div></div>
+                <div className="cui-admin-account"><ShieldCheck className="h-5 w-5 text-[#00317a]" aria-hidden="true" /><div className="cui-admin-role"><span>Librarian account</span><strong>{adminLoginUser || "Authorized staff"}</strong></div><button id="btn-admin-logout" type="button" onClick={handleAdminLogout} className="cui-secondary-button px-3 py-2"><LogOut className="h-4 w-4" aria-hidden="true" /><span className="hidden sm:inline">Sign out</span></button></div>
+              </header>
+              <nav className="cui-admin-nav" aria-label="Librarian navigation">
+                {([
+                  { id: "dashboard", label: "Dashboard", Icon: TrendingUp },
+                  { id: "admin-ebooks", label: "eBook Administration", Icon: ShieldCheck },
+                  { id: "ebook-requests", label: "eBook Requests", Icon: CheckCircle },
+                  { id: "circulation", label: "Circulation Logs", Icon: RefreshCw },
+                  { id: "reports", label: "Audits & Reports", Icon: FileText },
+                  { id: "config", label: "Koha REST Setup", Icon: Settings },
+                ] as const).map(({ id, label, Icon }) => <button key={id} id={`nav-btn-${id}`} type="button" onClick={() => navigateAdmin(id)} aria-current={activeTab === id ? "page" : undefined}><Icon className="h-4 w-4" aria-hidden="true" />{label}</button>)}
+              </nav>
 
               {/* Admin Main Content */}
-              <main id="admin-main" className="flex-1 flex flex-col min-w-0 bg-[#F9F7F2]">
-                <header className="h-16 border-b border-black/10 bg-white flex items-center justify-between px-8">
-                  <div className="text-xs font-extrabold uppercase tracking-widest text-black/50 font-mono">
-                    METROPOLITAN UNIVERSITY / DIGITAL ARCHIVES
-                  </div>
-                  <div className="text-xs font-mono text-black/40 uppercase">
+              <main id="admin-main" className="flex min-w-0 flex-1 flex-col">
+                <div className="border-b border-[#b3c1d7] bg-white px-4 py-2 text-right text-xs font-semibold text-slate-500 sm:px-8">
+                  <span className="sr-only">Librarian portal summary: </span>
                     {ebooks.length} eBooks · {issues.filter(i => i.status === "ACTIVE").length} Active Loans
-                  </div>
-                </header>
+                </div>
 
-                <div id="admin-content" className="flex-1 p-6 lg:p-10 overflow-y-auto">
+                <div id="admin-content" className="cui-admin-content flex-1">
 
                   {/* DASHBOARD TAB */}
                   {activeTab === "dashboard" && (
-                    <div id="dashboard-tab" className="space-y-10">
-                      <div className="flex flex-col lg:flex-row lg:items-end justify-between border-b-4 border-[#121212] pb-8 gap-6">
-                        <div>
-                          <h2 className="text-[80px] font-serif font-black leading-none tracking-tighter text-[#121212]">
-                            {ebooks.length}
-                          </h2>
-                          <p className="text-sm font-extrabold uppercase tracking-[0.2em] mt-2 font-mono text-black/60">
-                            eBook Titles in Digital Vault
-                          </p>
-                        </div>
-                        <div className="flex flex-row gap-6">
-                          <div className="bg-white border-2 border-[#121212] p-4 min-w-[130px]">
-                            <p className="text-3xl font-serif font-black tracking-tight">{issues.filter(i => i.status === "ACTIVE").length}</p>
-                            <p className="text-[10px] font-extrabold uppercase tracking-wider text-black/50 mt-1 font-mono">Active Loans</p>
-                          </div>
-                          <div className="bg-[#121212] text-white p-4 min-w-[130px]">
-                            <p className="text-3xl font-serif font-black tracking-tight">{readingHistory.length}</p>
-                            <p className="text-[10px] font-extrabold uppercase tracking-wider text-white/50 mt-1 font-mono">Read Sessions</p>
-                          </div>
-                        </div>
-                      </div>
+                    <div id="dashboard-tab" className="space-y-8">
+                      <LibrarianPageHeader eyebrow="Librarian workspace" title="Digital Lending Dashboard" description="Monitor protected eBook circulation, reading activity, and the Koha connection from one place." />
+                      <section className="cui-admin-stats" aria-label="Digital lending summary">
+                        <article className="cui-stat-card"><Book className="h-5 w-5 text-[#00317a]" aria-hidden="true" /><strong>{ebooks.length}</strong><span>eBook titles</span></article>
+                        <article className="cui-stat-card"><BookOpen className="h-5 w-5 text-[#00317a]" aria-hidden="true" /><strong>{issues.filter(i => i.status === "ACTIVE").length}</strong><span>Active loans</span></article>
+                        <article className="cui-stat-card"><TrendingUp className="h-5 w-5 text-[#00317a]" aria-hidden="true" /><strong>{readingHistory.length}</strong><span>Reading sessions</span></article>
+                      </section>
 
-                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-10">
-                        <div className="lg:col-span-2 space-y-4">
-                          <div className="flex items-center justify-between">
-                            <h3 className="font-serif font-black text-2xl tracking-tight">Active Digital Loans</h3>
-                            <button onClick={() => setActiveTab("circulation")} className="text-xs font-mono font-bold uppercase underline hover:text-amber-700">View All</button>
+                      <div className="grid grid-cols-1 gap-7 lg:grid-cols-3">
+                        <section className="space-y-4 lg:col-span-2" aria-labelledby="active-loans-title">
+                          <div className="flex items-center justify-between gap-4">
+                            <h2 id="active-loans-title" className="font-serif text-2xl font-black text-[#062d4f]">Active Digital Loans</h2>
+                            <button type="button" onClick={() => navigateAdmin("circulation")} className="cui-text-button">View all <ArrowRight className="h-4 w-4" aria-hidden="true" /></button>
                           </div>
-                          <div className="bg-white border-2 border-black/10 overflow-hidden">
+                          <div className="cui-admin-card overflow-hidden p-0">
                             {issues.filter(i => i.status === "ACTIVE").length === 0 ? (
-                              <div className="p-8 text-center text-black/40">
-                                <Clock className="w-10 h-10 mx-auto mb-3 text-black/20" />
-                                <p className="font-mono text-sm uppercase">No active digital loans recorded</p>
-                                <p className="text-xs text-black/50 mt-1">Students borrow eBooks from the Student Portal.</p>
+                              <div className="cui-empty-card border-0 shadow-none">
+                                <Clock className="h-10 w-10 text-[#7a8ca5]" aria-hidden="true" />
+                                <h3>No active digital loans</h3>
+                                <p>Loans will appear here after approved student requests are issued.</p>
                               </div>
                             ) : (
-                              <div className="divide-y divide-black/5">
+                              <div className="divide-y divide-slate-200">
                                 {issues.filter(i => i.status === "ACTIVE").slice(0, 5).map((issue) => (
-                                  <div key={issue.issue_id} className="flex items-center justify-between p-4 hover:bg-[#F9F7F2]/50">
-                                    <div>
-                                      <p className="font-bold text-base">{issue.ebook_title}</p>
-                                      <p className="text-xs font-mono text-black/50 mt-0.5 uppercase">Patron: {issue.koha_patron_id} ({issue.patron_name})</p>
+                                  <div key={issue.issue_id} className="flex flex-col justify-between gap-4 p-5 hover:bg-[#f7fbff] sm:flex-row sm:items-center">
+                                    <div className="min-w-0">
+                                      <p className="font-serif text-lg font-black text-[#062d4f]">{issue.ebook_title}</p>
+                                      <p className="mt-1 text-xs text-slate-500">Patron {issue.koha_patron_id} · {issue.patron_name}</p>
                                     </div>
-                                    <div className="flex items-center gap-3">
+                                    <div className="flex flex-wrap items-center gap-3">
                                       <div className="text-right">
-                                        <span className="inline-block px-2 py-0.5 bg-green-100 text-green-800 text-[10px] font-mono font-bold uppercase">ACTIVE</span>
-                                        <p className="text-[10px] font-mono text-black/50 mt-0.5">Expires: {new Date(issue.expires_at).toLocaleDateString()}</p>
+                                        <AdminStatusBadge status="active" />
+                                        <p className="mt-1 text-xs text-slate-500">Due {new Date(issue.expires_at).toLocaleDateString()}</p>
                                       </div>
-                                      <button onClick={() => returnEbookLoan(issue.issue_id)} className="border border-red-200 text-red-700 hover:bg-red-50 px-2 py-1 text-xs font-mono uppercase">Revoke</button>
+                                      <button type="button" onClick={() => setAdminRevokeIssue(issue)} className="cui-danger-button">Revoke</button>
                                     </div>
                                   </div>
                                 ))}
                               </div>
                             )}
                           </div>
-                        </div>
+                        </section>
 
-                        <div className="space-y-4">
-                          <h3 className="font-serif font-black text-2xl tracking-tight">Koha Connection</h3>
-                          <div className="bg-white border-2 border-black/10 p-6 space-y-4">
-                            <div className="space-y-2 text-xs font-mono">
-                              <div className="flex justify-between pb-2 border-b border-black/5">
-                                <span className="text-black/50 uppercase">REST Gateway</span>
-                                <span className="font-bold text-green-700">Online</span>
+                        <aside className="space-y-5" aria-label="Connection and quick actions">
+                          <div className="cui-admin-card space-y-5 p-6">
+                            <h2 className="font-serif text-2xl font-black text-[#062d4f]">Koha Connection</h2>
+                            <div className="space-y-3 text-sm">
+                              <div className="flex justify-between gap-4 border-b border-slate-200 pb-3">
+                                <span className="text-slate-600">REST gateway</span>
+                                <span className="font-bold text-emerald-800">Online</span>
                               </div>
-                              <div className="flex justify-between pb-2 border-b border-black/5">
-                                <span className="text-black/50 uppercase">Mode</span>
-                                <span className="font-bold text-amber-600">Managed protected content</span>
+                              <div className="flex justify-between gap-4 border-b border-slate-200 pb-3">
+                                <span className="text-slate-600">Content mode</span>
+                                <span className="text-right font-bold text-[#00317a]">Managed protected content</span>
                               </div>
-                              <div className="flex justify-between">
-                                <span className="text-black/50 uppercase">Staff ID</span>
-                                <span className="font-bold truncate max-w-[120px]">Managed by server</span>
+                              <div className="flex justify-between gap-4">
+                                <span className="text-slate-600">Credentials</span>
+                                <span className="font-bold text-slate-700">Managed by server</span>
                               </div>
                             </div>
-                            <button onClick={() => setActiveTab("config")} className="w-full py-2.5 bg-[#121212] text-white hover:bg-black font-mono text-xs uppercase font-bold tracking-wider">
-                              Reconfigure API
+                            <button type="button" onClick={() => navigateAdmin("config")} className="cui-secondary-button w-full">
+                              View connection status
                             </button>
                           </div>
 
-                          <div className="bg-white border-2 border-black/10 p-5 space-y-2">
-                            <div className="text-xs font-mono uppercase tracking-widest text-black/40 mb-2">Quick Actions</div>
-                            <button onClick={() => setActiveTab("reports")} className="w-full text-left text-sm font-serif font-bold hover:text-amber-700 flex items-center gap-2 py-1">
-                              <FileText className="w-4 h-4" /> View Audit Logs
+                          <div className="cui-admin-card space-y-3 p-5">
+                            <h2 className="font-serif text-xl font-black text-[#062d4f]">Quick actions</h2>
+                            <button type="button" onClick={() => navigateAdmin("reports")} className="cui-text-button">
+                              <FileText className="h-4 w-4" aria-hidden="true" /> View audit logs
                             </button>
                           </div>
-                        </div>
+                        </aside>
                       </div>
                     </div>
                   )}
@@ -739,60 +685,46 @@ export default function App() {
 
                   {/* CIRCULATION TAB */}
                   {activeTab === "circulation" && (
-                    <div id="circulation-tab" className="space-y-10">
-                      <div className="border-b-2 border-black pb-4">
-                        <h2 className="text-4xl font-serif font-black tracking-tight">Circulation Desk</h2>
-                        <p className="text-xs font-mono text-black/50 mt-1 uppercase">Monitor all digital lending licenses issued to patrons</p>
-                      </div>
-                      <div className="bg-white border-2 border-black/15 overflow-hidden">
+                    <div id="circulation-tab" className="space-y-7">
+                      <LibrarianPageHeader eyebrow="Digital lending" title="Circulation Logs" description="Monitor protected eBook loans issued to patrons and revoke active access when required." />
+                      <div className="cui-table-shell">
                         {issues.length === 0 ? (
-                          <div className="p-12 text-center text-black/40">
-                            <RefreshCw className="w-12 h-12 mx-auto mb-4 text-black/20" />
-                            <p className="font-serif font-bold text-xl">No Circulation Records Yet</p>
-                            <p className="text-xs font-mono mt-1">Records appear when students borrow eBooks from the Student Portal.</p>
+                          <div className="cui-empty-card border-0 shadow-none">
+                            <RefreshCw className="h-10 w-10 text-[#7a8ca5]" aria-hidden="true" />
+                            <h2>No circulation records yet</h2>
+                            <p>Records appear when approved student requests are issued.</p>
                           </div>
                         ) : (
-                          <div className="overflow-x-auto">
-                            <table className="w-full text-left font-mono text-xs border-collapse">
+                          <div className="cui-table-scroll">
+                            <table className="cui-table min-w-[980px]">
+                              <caption className="sr-only">All digital circulation records</caption>
                               <thead>
-                                <tr className="bg-black text-white uppercase font-bold text-[10px] tracking-wider">
-                                  <th className="p-4 border-r border-white/10">Issue ID</th>
-                                  <th className="p-4 border-r border-white/10">Patron</th>
-                                  <th className="p-4 border-r border-white/10">Title</th>
-                                  <th className="p-4 border-r border-white/10">Issued</th>
-                                  <th className="p-4 border-r border-white/10">Expires</th>
-                                  <th className="p-4 border-r border-white/10 text-center">Status</th>
-                                  <th className="p-4 text-center">Actions</th>
+                                <tr>
+                                  <th scope="col">Issue ID</th><th scope="col">Patron</th><th scope="col">Title</th><th scope="col">Issued</th><th scope="col">Expires</th><th scope="col">Status</th><th scope="col">Actions</th>
                                 </tr>
                               </thead>
-                              <tbody className="divide-y divide-black/10">
+                              <tbody>
                                 {issues.map((iss) => (
-                                  <tr key={iss.issue_id} className="hover:bg-[#F9F7F2]/50">
-                                    <td className="p-4 font-bold border-r border-black/5">{iss.issue_id}</td>
-                                    <td className="p-4 border-r border-black/5">
-                                      <div className="font-bold">{iss.patron_name}</div>
-                                      <div className="text-[10px] text-black/50">ID: {iss.koha_patron_id}</div>
+                                  <tr key={iss.issue_id}>
+                                    <td><strong>{iss.issue_id}</strong></td>
+                                    <td>
+                                      <strong>{iss.patron_name}</strong>
+                                      <span className="block text-xs text-slate-500">ID {iss.koha_patron_id}</span>
                                     </td>
-                                    <td className="p-4 border-r border-black/5 font-serif font-bold text-sm">{iss.ebook_title}</td>
-                                    <td className="p-4 border-r border-black/5 text-black/60">{new Date(iss.issued_at).toLocaleString()}</td>
-                                    <td className="p-4 border-r border-black/5 text-black/60">
+                                    <td><strong className="font-serif text-base text-[#062d4f]">{iss.ebook_title}</strong></td>
+                                    <td className="text-sm text-slate-600">{new Date(iss.issued_at).toLocaleString()}</td>
+                                    <td className="text-sm text-slate-600">
                                       {new Date(iss.expires_at).toLocaleString()}
                                       {new Date(iss.expires_at).getTime() < Date.now() && iss.status === "ACTIVE" && (
-                                        <span className="block text-[9px] text-red-600 font-bold uppercase">Expired</span>
+                                        <span className="mt-1 block text-xs font-bold text-red-700">Past due</span>
                                       )}
                                     </td>
-                                    <td className="p-4 border-r border-black/5 text-center">
-                                      <span className={`inline-block px-2 py-0.5 text-[9px] font-bold uppercase ${
-                                        iss.status === "ACTIVE" ? "bg-green-100 text-green-800 border border-green-300" :
-                                        iss.status === "RETURNED" ? "bg-blue-100 text-blue-800 border border-blue-300" :
-                                        "bg-red-100 text-red-800 border border-red-300"
-                                      }`}>{iss.status}</span>
-                                    </td>
-                                    <td className="p-4 text-center">
+                                    <td><AdminStatusBadge status={iss.status} /></td>
+                                    <td>
                                       {iss.status === "ACTIVE" ? (
-                                        <button onClick={() => returnEbookLoan(iss.issue_id)} className="border border-red-200 text-red-700 hover:bg-red-50 py-1 px-3 text-[9px] font-mono uppercase font-bold">Revoke</button>
+                                        <button type="button" onClick={() => setAdminRevokeIssue(iss)} className="cui-danger-button">Revoke</button>
                                       ) : (
-                                        <span className="text-black/30 text-[10px] uppercase">Closed</span>
+                                        <span className="text-sm text-slate-500">Closed</span>
                                       )}
                                     </td>
                                   </tr>
@@ -807,63 +739,58 @@ export default function App() {
 
                   {/* REPORTS TAB */}
                   {activeTab === "reports" && (
-                    <div id="reports-tab" className="space-y-10">
-                      <div className="border-b-2 border-black pb-4">
-                        <h2 className="text-4xl font-serif font-black tracking-tight">Auditing & Security Logs</h2>
-                        <p className="text-xs font-mono text-black/50 mt-1 uppercase">Track reading progress and download audit logs</p>
-                      </div>
-                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-10">
+                    <div id="reports-tab" className="space-y-7">
+                      <LibrarianPageHeader eyebrow="Accountability" title="Audits & Reports" description="Review reading progress and protected-content access decisions recorded by the portal." />
+                      <div className="grid grid-cols-1 gap-7 lg:grid-cols-2">
                         <div className="space-y-4">
-                          <h3 className="font-serif font-black text-2xl tracking-tight flex items-center gap-2">
-                            <BookOpen className="w-6 h-6 text-amber-700" />
+                          <h2 className="flex items-center gap-2 font-serif text-2xl font-black text-[#062d4f]">
+                            <BookOpen className="h-6 w-6 text-[#00317a]" aria-hidden="true" />
                             Reading Sessions
-                          </h3>
-                          <div className="bg-white border-2 border-black/15 overflow-hidden">
+                          </h2>
+                          <div className="cui-admin-card overflow-hidden p-0">
                             {readingHistory.length === 0 ? (
-                              <div className="p-8 text-center text-black/40 font-mono text-xs uppercase">No reading sessions yet</div>
+                              <div className="cui-empty-card border-0 shadow-none"><BookOpen className="h-9 w-9 text-[#7a8ca5]" aria-hidden="true" /><h3>No reading sessions yet</h3><p>Reading progress will appear after patrons open an active loan.</p></div>
                             ) : (
-                              <div className="divide-y divide-black/10 text-xs font-mono max-h-[450px] overflow-y-auto">
+                              <div className="max-h-[450px] divide-y divide-slate-200 overflow-y-auto">
                                 {[...readingHistory].reverse().map((hist) => (
-                                  <div key={hist.history_id} className="p-4 hover:bg-black/5">
-                                    <div className="flex justify-between font-bold">
+                                  <article key={hist.history_id} className="p-5 hover:bg-[#f7fbff]">
+                                    <div className="flex justify-between gap-4 text-sm font-bold text-slate-700">
                                       <span>{hist.patron_name} ({hist.patron_id})</span>
-                                      <span className="text-[10px] text-black/40">{hist.history_id}</span>
+                                      <span className="text-xs text-slate-400">{hist.history_id}</span>
                                     </div>
-                                    <p className="font-serif font-black text-sm my-1">{hist.ebook_title}</p>
-                                    <div className="flex justify-between text-black/60 text-[10px] uppercase">
-                                      <span>Page: <strong className="text-black">{hist.last_page}</strong></span>
-                                      <span>Time: <strong className="text-black">{hist.time_spent_seconds}s</strong></span>
+                                    <h3 className="my-2 font-serif text-base font-black text-[#062d4f]">{hist.ebook_title}</h3>
+                                    <div className="flex justify-between gap-4 text-xs text-slate-600">
+                                      <span>Page <strong>{hist.last_page}</strong></span>
+                                      <span>Time <strong>{hist.time_spent_seconds}s</strong></span>
                                     </div>
-                                  </div>
+                                  </article>
                                 ))}
                               </div>
                             )}
                           </div>
                         </div>
                         <div className="space-y-4">
-                          <h3 className="font-serif font-black text-2xl tracking-tight flex items-center gap-2">
-                            <Download className="w-6 h-6 text-black/80" />
-                            Download Audit Log
-                          </h3>
-                          <div className="bg-white border-2 border-black/15 overflow-hidden">
+                          <h2 className="flex items-center gap-2 font-serif text-2xl font-black text-[#062d4f]">
+                            <Download className="h-6 w-6 text-[#00317a]" aria-hidden="true" />
+                            Protected-content Audit Log
+                          </h2>
+                          <div className="cui-admin-card overflow-hidden p-0">
                             {downloadLogs.length === 0 ? (
-                              <div className="p-8 text-center text-black/40 font-mono text-xs uppercase">No download events yet</div>
+                              <div className="cui-empty-card border-0 shadow-none"><ShieldCheck className="h-9 w-9 text-[#7a8ca5]" aria-hidden="true" /><h3>No access events yet</h3><p>Reader access decisions will appear here when protected content is requested.</p></div>
                             ) : (
-                              <div className="divide-y divide-black/10 text-xs font-mono max-h-[450px] overflow-y-auto">
+                              <div className="max-h-[450px] divide-y divide-slate-200 overflow-y-auto">
                                 {[...downloadLogs].reverse().map((log) => (
-                                  <div key={log.log_id} className="p-4 hover:bg-black/5">
-                                    <div className="flex justify-between items-center mb-1">
+                                  <article key={log.log_id} className="p-5 hover:bg-[#f7fbff]">
+                                    <div className="mb-2 flex items-center justify-between gap-4">
                                       <span className="font-bold">{log.patron_name}</span>
-                                      <span className={`px-2 py-0.5 text-[9px] font-bold uppercase ${
-                                        log.allowed ? "bg-green-100 text-green-800 border border-green-300" : "bg-red-100 text-red-800 border border-red-300"
-                                      }`}>{log.allowed ? "ALLOWED" : "BLOCKED"}</span>
+                                      <AdminStatusBadge status={log.allowed ? "approved" : "rejected"} label={log.allowed ? "Allowed" : "Blocked"} />
                                     </div>
-                                    <p className="font-serif font-bold text-sm mb-1">{log.ebook_title}</p>
-                                    <div className="flex justify-between text-black/55 text-[10px]">
+                                    <h3 className="mb-2 font-serif text-base font-black text-[#062d4f]">{log.ebook_title}</h3>
+                                    <div className="flex justify-between gap-4 text-xs text-slate-500">
                                       <span>IP: {log.ip_address}</span>
                                       <span>{new Date(log.downloaded_at).toLocaleString()}</span>
                                     </div>
-                                  </div>
+                                  </article>
                                 ))}
                               </div>
                             )}
@@ -875,47 +802,44 @@ export default function App() {
 
                   {/* KOHA REST SETUP TAB */}
                   {activeTab === "config" && (
-                    <div id="config-tab" className="space-y-10 max-w-2xl">
-                      <div className="border-b-2 border-black pb-4">
-                        <h2 className="text-4xl font-serif font-black tracking-tight">Koha Integration Setup</h2>
-                        <p className="text-xs font-mono text-black/50 mt-1 uppercase">Environment-managed connection status</p>
-                      </div>
-                      <div className="bg-white border-2 border-black p-6 space-y-6">
-                        <div className="flex items-center gap-3 bg-[#121212] text-white p-4">
-                          <Database className="w-5 h-5 text-amber-500 shrink-0" />
-                          <p className="text-xs font-mono leading-relaxed">
+                    <div id="config-tab" className="max-w-3xl space-y-7">
+                      <LibrarianPageHeader eyebrow="System connection" title="Koha REST Setup" description="Review the environment-managed Koha connection without exposing credentials in the browser." />
+                      <div className="cui-admin-card space-y-6 p-6">
+                        <div className="flex items-start gap-3 rounded border border-[#315b89] bg-[#062d4f] p-4 text-white">
+                          <Database className="h-5 w-5 shrink-0 text-[#ffc451]" aria-hidden="true" />
+                          <p className="text-sm leading-relaxed">
                             Runtime configuration is loaded from the server environment. Secrets are never displayed or edited in the browser.
                           </p>
                         </div>
                         <form onSubmit={updateConfig} className="space-y-6">
-                          <div className="flex items-center justify-between p-4 bg-[#F9F7F2] border border-black/10">
+                          <div className="flex items-center justify-between gap-4 rounded border border-[#b3c1d7] bg-[#f7fbff] p-4">
                             <div>
-                              <div className="text-sm font-mono font-bold uppercase">Simulated Koha Sandbox</div>
-                              <p className="text-xs text-black/60 font-mono mt-0.5">Use mock patrons and bibliographic records for testing</p>
+                              <div className="text-sm font-bold text-[#062d4f]">Simulated Koha sandbox</div>
+                              <p className="mt-1 text-xs text-slate-600">Uses test patrons and bibliographic records when enabled by the server.</p>
                             </div>
-                            <span className="font-mono text-xs font-bold">{configSimulated ? "Enabled" : "Disabled"}</span>
+                            <AdminStatusBadge status={configSimulated ? "active" : "unavailable"} label={configSimulated ? "Enabled" : "Disabled"} />
                           </div>
                           <div className="space-y-1.5">
-                            <label className="block text-xs font-mono font-bold uppercase tracking-wider">Koha connection</label>
-                            <div className="w-full bg-white border border-black p-2.5 text-sm font-mono">Connection details are protected by the server.</div>
+                            <span className="cui-label">Koha connection</span>
+                            <div className="cui-input bg-slate-50 text-slate-700">Connection details are protected by the server.</div>
                           </div>
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                             <div className="space-y-1.5">
-                              <label className="block text-xs font-mono font-bold uppercase tracking-wider">Staff Username (Client ID)</label>
-                              <div className="w-full bg-white border border-black p-2.5 text-sm font-mono">Managed by server</div>
+                              <span className="cui-label">Staff username (client ID)</span>
+                              <div className="cui-input bg-slate-50 text-slate-700">Managed by server</div>
                             </div>
                             <div className="space-y-1.5">
-                              <label className="block text-xs font-mono font-bold uppercase tracking-wider">Staff Password (Client Secret)</label>
-                              <div className="w-full bg-white border border-black p-2.5 text-sm font-mono">Managed by server</div>
+                              <span className="cui-label">Staff password (client secret)</span>
+                              <div className="cui-input bg-slate-50 text-slate-700">Managed by server</div>
                             </div>
                           </div>
-                          <div className="pt-4 border-t border-black/10 flex justify-between items-center">
-                            <span className="text-xs font-mono text-black/50">Requires Koha v20.05+</span>
-                            <span className="bg-black text-white py-3 px-6 font-mono text-xs uppercase font-bold tracking-widest">Read-only status</span>
+                          <div className="flex flex-col items-start justify-between gap-3 border-t border-slate-200 pt-4 sm:flex-row sm:items-center">
+                            <span className="text-xs text-slate-500">Requires Koha v20.05+</span>
+                            <span className="cui-status-badge cui-status-approved"><Lock className="h-3.5 w-3.5" aria-hidden="true" />Read-only status</span>
                           </div>
                         </form>
                         {configSuccessMsg && (
-                          <div className="bg-green-100 text-green-950 border border-green-300 p-4 text-xs font-mono font-bold">✓ Configuration saved successfully!</div>
+                          <div role="status" className="cui-admin-alert cui-admin-alert-success"><CheckCircle className="h-5 w-5 shrink-0" aria-hidden="true" />Configuration saved successfully.</div>
                         )}
                       </div>
                     </div>
@@ -923,6 +847,11 @@ export default function App() {
 
                 </div>
               </main>
+              {adminRevokeIssue && <div className="cui-admin-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closeAdminRevoke(); }}><div ref={adminRevokeDialogRef} role="dialog" aria-modal="true" aria-labelledby="admin-revoke-title" aria-describedby="admin-revoke-description" tabIndex={-1} className="cui-admin-dialog"><p className="cui-eyebrow">Reader access control</p><h2 id="admin-revoke-title">Revoke eBook access</h2><p id="admin-revoke-description" className="mt-4 text-slate-600">Revoke {adminRevokeIssue.ebook_title} for {adminRevokeIssue.patron_name}? Reader access will end immediately.</p><div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end"><button ref={adminRevokeCancelRef} type="button" disabled={returnSubmitting} onClick={closeAdminRevoke} className="cui-secondary-button">Cancel</button><button type="button" disabled={returnSubmitting} onClick={() => { const issueId = adminRevokeIssue.issue_id; void returnEbookLoan(issueId, true, true).finally(() => setAdminRevokeIssue(null)); }} className="cui-danger-button">{returnSubmitting ? "Revoking…" : "Confirm revocation"}</button></div></div></div>}
+              <footer className="cui-footer cui-admin-footer">
+                <div><strong>Junaid Zaidi Library</strong><span>COMSATS University Islamabad · Digital Library Services</span></div>
+                <div><span>Authorized librarian access</span><span>Koha remains the catalogue and identity authority.</span></div>
+              </footer>
             </div>
           )}
         </div>
@@ -994,6 +923,7 @@ export default function App() {
                   {readerReturnTab==="loans"?"Back to My eBooks":"Back to book details"}
                 </button>
               </div>
+              {/* readerCurrentPage seeds PdfReader.initialPage once per (issueId, token); live onPageChange updates must not reload the PDF document. */}
               <Suspense fallback={<div role="status" className="flex flex-1 items-center justify-center text-white">Loading secure reader...</div>}><PdfReader
                 issueId={activeReaderIssue.issue_id}
                 token={readerToken}

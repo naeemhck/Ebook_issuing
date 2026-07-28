@@ -15,6 +15,8 @@ test("does not duplicate librarian bootstrap requests",async({page})=>{
   const loginStartedAt=performance.now();
   await page.locator("#btn-admin-login").click();
   await expect(page.locator("#admin-layout")).toBeVisible();
+  await expect(page.getByRole("banner").getByText("Junaid Zaidi Library",{exact:true})).toBeVisible();
+  await expect(page.locator("#nav-btn-dashboard")).toHaveAttribute("aria-current","page");
   const loginMs=Math.round(performance.now()-loginStartedAt);
   await expect.poll(()=>counts.get("/api/reports/downloads")??0).toBe(1);
   console.info("LIBRARIAN_LOGIN_PERFORMANCE",{loginMs,requests:Object.fromEntries(counts)});

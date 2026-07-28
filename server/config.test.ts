@@ -10,3 +10,65 @@ describe("PDF storage mode configuration",()=>{
   it("keeps secrets backend-only",()=>{const config=loadConfig(base);expect(Object.keys(config).some(key=>key.startsWith("VITE_"))).toBe(false);});
   it("allows enough time for live Koha patron password validation",()=>{expect(loadConfig(base).patronAuthTimeoutMs).toBe(30000);expect(loadConfig({...base,KOHA_PATRON_AUTH_TIMEOUT_MS:"45000"}).patronAuthTimeoutMs).toBe(45000);});
 });
+
+describe("Digital Circulation client configuration",()=>{
+  it("keeps plugin requests disabled when the flag is absent",()=>expect(loadConfig(base).digitalCirculationPluginRequestsEnabled).toBe(false));
+  it("keeps plugin loans disabled when the flag is absent",()=>expect(loadConfig(base).digitalCirculationPluginLoansEnabled).toBe(false));
+  it("keeps plugin reader entitlement disabled when the flag is absent",()=>expect(loadConfig(base).digitalCirculationPluginReaderEnabled).toBe(false));
+  it("keeps plugin returns disabled when the flag is absent",()=>expect(loadConfig(base).digitalCirculationPluginReturnsEnabled).toBe(false));
+  it("parses explicit true and false values",()=>{
+    expect(loadConfig({...base,DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED:"true"}).digitalCirculationPluginRequestsEnabled).toBe(true);
+    expect(loadConfig({...base,DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED:"false"}).digitalCirculationPluginRequestsEnabled).toBe(false);
+    expect(loadConfig({...base,DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED:"true"}).digitalCirculationPluginLoansEnabled).toBe(true);
+    expect(loadConfig({...base,DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED:"false"}).digitalCirculationPluginLoansEnabled).toBe(false);
+    expect(loadConfig({...base,DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED:"true"}).digitalCirculationPluginReaderEnabled).toBe(true);
+    expect(loadConfig({...base,DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED:"false"}).digitalCirculationPluginReaderEnabled).toBe(false);
+    expect(loadConfig({...base,DIGITAL_CIRCULATION_PLUGIN_RETURNS_ENABLED:"true"}).digitalCirculationPluginReturnsEnabled).toBe(true);
+    expect(loadConfig({...base,DIGITAL_CIRCULATION_PLUGIN_RETURNS_ENABLED:"false"}).digitalCirculationPluginReturnsEnabled).toBe(false);
+  });
+  it("rejects malformed feature-flag values",()=>{
+    expect(()=>loadConfig({...base,DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED:"yes"})).toThrow(/DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED/);
+    expect(()=>loadConfig({...base,DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED:"yes"})).toThrow(/DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED/);
+    expect(()=>loadConfig({...base,DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED:"yes"})).toThrow(/DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED/);
+    expect(()=>loadConfig({...base,DIGITAL_CIRCULATION_PLUGIN_RETURNS_ENABLED:"yes"})).toThrow(/DIGITAL_CIRCULATION_PLUGIN_RETURNS_ENABLED/);
+  });
+  it("uses the relative request path default",()=>expect(loadConfig(base).kohaDigitalCirculationRequestPath).toBe("/contrib/jzl-digital-circulation/requests"));
+  it("uses the relative patron loans path default",()=>expect(loadConfig(base).kohaDigitalCirculationPatronLoansPath).toBe("/contrib/jzl-digital-circulation/patrons/{patronId}/loans"));
+  it("uses the relative loan return path default",()=>expect(loadConfig(base).kohaDigitalCirculationLoanReturnPath).toBe("/contrib/jzl-digital-circulation/loans/{loanId}/return"));
+  it("accepts a configured relative request path",()=>expect(loadConfig({...base,KOHA_DIGITAL_CIRCULATION_REQUEST_PATH:"/contrib/custom/requests"}).kohaDigitalCirculationRequestPath).toBe("/contrib/custom/requests"));
+  it.each(["https://external.test/requests","//external.test/requests","\\external\\requests"])("rejects unsafe request path %s",(path)=>expect(()=>loadConfig({...base,KOHA_DIGITAL_CIRCULATION_REQUEST_PATH:path})).toThrow(/KOHA_DIGITAL_CIRCULATION_REQUEST_PATH/));
+  it("rejects a loans path without {patronId}",()=>expect(()=>loadConfig({...base,KOHA_DIGITAL_CIRCULATION_PATRON_LOANS_PATH:"/contrib/jzl-digital-circulation/patrons/loans"})).toThrow(/KOHA_DIGITAL_CIRCULATION_PATRON_LOANS_PATH/));
+  it("rejects a return path without {loanId}",()=>expect(()=>loadConfig({...base,KOHA_DIGITAL_CIRCULATION_LOAN_RETURN_PATH:"/contrib/jzl-digital-circulation/loans/return"})).toThrow(/KOHA_DIGITAL_CIRCULATION_LOAN_RETURN_PATH/));
+  it("does not expose the server-only flags through Vite keys",()=>{
+    const keys=Object.keys(loadConfig(base));
+    expect(keys).not.toContain("VITE_DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED");
+    expect(keys).not.toContain("VITE_DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED");
+    expect(keys).not.toContain("VITE_DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED");
+    expect(keys).not.toContain("VITE_DIGITAL_CIRCULATION_PLUGIN_RETURNS_ENABLED");
+  });
+  it("keeps request, loan, reader, and return feature flags independent",()=>{
+    const config=loadConfig({
+      ...base,
+      DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED:"true",
+      DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED:"true",
+      DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED:"false",
+      DIGITAL_CIRCULATION_PLUGIN_RETURNS_ENABLED:"false",
+    });
+    expect(config.digitalCirculationPluginRequestsEnabled).toBe(true);
+    expect(config.digitalCirculationPluginLoansEnabled).toBe(true);
+    expect(config.digitalCirculationPluginReaderEnabled).toBe(false);
+    expect(config.digitalCirculationPluginReturnsEnabled).toBe(false);
+  });
+  it("exposes safe feature-flag diagnostics without secrets",async()=>{
+    const { digitalCirculationFeatureFlagDiagnostics } = await import("./config.js");
+    const config=loadConfig(base);
+    const diag=digitalCirculationFeatureFlagDiagnostics(config);
+    expect(diag).toEqual({
+      requestsEnabled:false,
+      loansEnabled:false,
+      readerEnabled:false,
+      returnsEnabled:false,
+    });
+    expect(JSON.stringify(diag)).not.toMatch(/secret|password|token|DATABASE_URL|CLIENT/i);
+  });
+});

@@ -121,6 +121,7 @@ export interface MyEbookLoan {
   returned_at: string | null;
   status: LoanStatus;
   can_read: boolean;
+  can_return: boolean;
   remaining_seconds: number;
   reader_issue_id: string;
   reading_progress?: {

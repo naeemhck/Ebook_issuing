@@ -12,7 +12,9 @@ describe("E2E database safety", () => {
       DATABASE_URL: base.TEST_DATABASE_URL,
       KOHA_USE_SIMULATED: "true",
       PDF_STORAGE_MODE: "koha",
-      NODE_ENV: "test"
+      NODE_ENV: "test",
+      DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED: "false",
+      DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED: "true",
     });
   });
 

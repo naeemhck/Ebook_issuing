@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AccessEventType, AccessResult, AuditAction, EbookStatus, IssueStatus } from "@prisma/client";
+import { AccessEventType, AccessResult, AuditAction, EbookStatus, IssueAuthority, IssueStatus } from "@prisma/client";
 import { AdminLoanError, getAdminLoanDetail, listAdminLoans, restoreAdminLoan, revokeAdminLoan, type AdminAuditRecord, type AdminLoanQuery, type AdminLoanRecord, type AdminLoanRepository } from "./adminLoanService.js";
 
 const now = new Date("2026-07-16T12:00:00.000Z");
@@ -14,7 +14,12 @@ function loan(id: string, status: IssueStatus = IssueStatus.ACTIVE, overrides: P
     expiresAt: new Date("2026-07-20T12:00:00.000Z"),
     returnedAt: status === IssueStatus.RETURNED ? new Date("2026-07-15T12:00:00.000Z") : null,
     revokedAt: status === IssueStatus.REVOKED ? new Date("2026-07-15T12:00:00.000Z") : null,
+    expiredAt: null,
     status,
+    authority: IssueAuthority.LOCAL,
+    pluginLoanId: null,
+    pluginRequestId: null,
+    rowVersion: null,
     ebook: { id: `ebook-${id}`, kohaBiblioId: 1, titleCache: id === "other" ? "Other Book" : `Database Systems ${id}`, authorCache: "Library Author", status: EbookStatus.ACTIVE, downloadAllowed: false },
     readingProgress: { lastOpenedAt: new Date("2026-07-16T10:00:00.000Z") },
     accessEvents: [{ id: `event-${id}`, eventType: AccessEventType.READER_OPENED, result: AccessResult.ALLOWED, reasonCode: null, createdAt: new Date("2026-07-16T10:00:00.000Z") }],
