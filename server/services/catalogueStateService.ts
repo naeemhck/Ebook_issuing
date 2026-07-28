@@ -28,7 +28,7 @@ export function projectCatalogueState(input:{
 }):CatalogueStateDto{
   if(!Number.isSafeInteger(input.patronId)||input.patronId<=0||!Number.isSafeInteger(input.biblioId)||input.biblioId<=0)
     return{...available(),state:"MAPPING_INVALID",label:"State unavailable",canRequest:false};
-  const requests=input.requests.filter(item=>item.patron_id===input.patronId&&item.biblio_id===input.biblioId).sort((a,b)=>b.request_id-a.request_id||b.row_version-a.row_version);
+  const requests=input.requests.filter(item=>item.patron_id===input.patronId&&item.biblio_id===input.biblioId).sort((a,b)=>Date.parse(b.requested_at)-Date.parse(a.requested_at)||b.request_id-a.request_id||b.row_version-a.row_version);
   if(requests.some((item,index)=>index>0&&item.request_id===requests[index-1].request_id&&item.row_version!==requests[index-1].row_version))
     return{...available(),state:"STATE_UNAVAILABLE",label:"State unavailable",canRequest:false};
   const loans=input.loans.filter(item=>Number(item.biblio_id)===input.biblioId);
@@ -58,6 +58,26 @@ async function listAllRequests(client:Pick<KohaDigitalCirculationClient,"listPat
   return requests;
 }
 
+export function mapLocalCatalogueRequests(items:Array<{
+  id:string;kohaPatronId:number;status:"PENDING"|"APPROVED"|"REJECTED"|"CANCELLED"|"EXPIRED";
+  requestedAt:Date;approvedAt:Date|null;rejectedAt:Date|null;expiresAt:Date|null;updatedAt:Date;
+  ebook:{kohaBiblioId:number};issue:{pluginRequestId:number|null}|null;
+}>):KohaDigitalRequestListItem[]{
+  return items.map((item,index)=>({
+    request_id:item.issue?.pluginRequestId??-(index+1),
+    portal_request_id:item.id,
+    patron_id:item.kohaPatronId,
+    biblio_id:item.ebook.kohaBiblioId,
+    status:item.status,
+    requested_at:item.requestedAt.toISOString(),
+    approved_at:item.approvedAt?.toISOString()??null,
+    rejected_at:item.rejectedAt?.toISOString()??null,
+    expires_at:item.expiresAt?.toISOString()??null,
+    row_version:1,
+    updated_at:item.updatedAt.toISOString(),
+  }));
+}
+
 export async function getCatalogueState(input:{
   patron:SafePatronUser;ebookId:string;biblioId:number;
   client:Pick<KohaDigitalCirculationClient,"listPatronDigitalRequests"|"listPatronDigitalLoans"> & Partial<Pick<KohaDigitalCirculationClient,"getLifecycleCapabilities">>;
@@ -69,8 +89,8 @@ export async function getCatalogueState(input:{
       input.pluginRequestsEnabled?listAllRequests(input.client,patronId):Promise.resolve([]),
       input.pluginLoansEnabled?syncAuthoritativeLoansForPatron(input.patron,{client:input.client,pluginReaderEnabled:input.pluginReaderEnabled,pluginReturnsEnabled:input.pluginReturnsEnabled,pluginRenewalsEnabled:input.pluginRenewalsEnabled,validateMapping:input.validateMapping}):Promise.resolve([]),
     ]);
-    const localRequests=input.pluginRequestsEnabled?[]:await prisma.ebookAccessRequest.findMany({where:{kohaPatronId:patronId},include:{ebook:true},orderBy:{requestedAt:"desc"}});
-    const requests:KohaDigitalRequestListItem[]=input.pluginRequestsEnabled?authoritativeRequests:localRequests.map((item,index)=>({request_id:localRequests.length-index,portal_request_id:item.id,patron_id:item.kohaPatronId,biblio_id:item.ebook.kohaBiblioId,status:item.status,requested_at:item.requestedAt.toISOString(),approved_at:item.approvedAt?.toISOString()??null,rejected_at:item.rejectedAt?.toISOString()??null,expires_at:item.expiresAt?.toISOString()??null,row_version:1,updated_at:item.updatedAt.toISOString()}));
+    const localRequests=input.pluginRequestsEnabled?[]:await prisma.ebookAccessRequest.findMany({where:{kohaPatronId:patronId},include:{ebook:true,issue:{select:{pluginRequestId:true}}},orderBy:{requestedAt:"desc"}});
+    const requests:KohaDigitalRequestListItem[]=input.pluginRequestsEnabled?authoritativeRequests:mapLocalCatalogueRequests(localRequests);
     const issues=await prisma.ebookIssue.findMany({where:{kohaPatronId:patronId},orderBy:[{issuedAt:"desc"},{updatedAt:"desc"}]});
     const links=new Map(issues.map(issue=>[issue.id,issue.pluginRequestId]));
     const correlated=loans.map(loan=>({...loan,pluginRequestId:links.get(loan.reader_issue_id)}));
