@@ -7,7 +7,7 @@ import crypto from "crypto";
 import path from "path";
 import { createServer as createViteServer } from "vite";
 import { EbookRequestStatus, Prisma } from "@prisma/client";
-import { loadConfig, type AppConfig } from "./server/config.js";
+import { digitalCirculationFeatureFlagDiagnostics, loadConfig, type AppConfig } from "./server/config.js";
 import { KohaClient } from "./server/koha/KohaClient.js";
 import { KohaFileService } from "./server/koha/KohaFileService.js";
 import { KohaError } from "./server/koha/kohaErrors.js";
@@ -36,7 +36,11 @@ import {
   verifyAuthoritativeReaderEntitlement,
   type VerifiedAuthoritativeEntitlement,
 } from "./server/services/authoritativeReaderEntitlement.js";
+import { returnAuthoritativePatronLoan } from "./server/services/authoritativePatronReturnService.js";
 import type { SafePatronUser } from "./server/koha/kohaTypes.js";
+
+/** Patron return accepts an empty body only — never browser-supplied patron/plugin identities. */
+const patronLoanReturnBody = z.union([z.undefined(), z.null(), z.object({}).strict()]);
 
 const sendError=(res:express.Response,status:number,code:string,message:string)=>res.status(status).json({error:{code,message}});
 const login=z.object({cardnumber:z.string().trim().min(1).max(128),password:z.string().min(1).max(512)}).strict();
@@ -62,6 +66,7 @@ export async function createApp(config:AppConfig=loadConfig(),options:{memorySes
   const validateRequestMapping=async(ebook:any)=>{try{const metadata=await kohaFiles.getMetadata(ebook.kohaBiblioId);const shadow=await syncKohaShadow(metadata);return shadow.id===ebook.id;}catch(error){if(error instanceof KohaError&&["KOHA_ENDPOINT_NOT_FOUND","KOHA_MAPPING_UNAVAILABLE","KOHA_METADATA_INVALID","KOHA_CONTENT_INVALID"].includes(error.code))return false;throw error;}};
   const createKohaBackedRequestService=createKohaBackedEbookRequestServiceFactory({config,koha});
   const digitalCirculation=new KohaDigitalCirculationClient(config,koha);
+  console.info("DIGITAL_CIRCULATION_FEATURE_FLAGS", digitalCirculationFeatureFlagDiagnostics(config));
   const resolvePluginEntitlement=async(patron:SafePatronUser,loanId:string,ebookId?:string,validateMapping=validateLoanMapping):Promise<VerifiedAuthoritativeEntitlement|undefined>=>{
     const found=await loanRepository.findIssue(loanId);
     if(!found||!isPluginAuthoritativeLoan(found))return undefined;
@@ -97,8 +102,27 @@ export async function createApp(config:AppConfig=loadConfig(),options:{memorySes
   app.get("/api/admin/loans/:id",requireLibrarian,async(q,r,n)=>{try{const id=adminLoanId.parse(q.params.id);r.json(await getAdminLoanDetail({id,actor:(q.session.user as any).username,validateMapping:validateLoanMapping}));}catch(e){n(e);}});
   app.post("/api/admin/loans/:id/revoke",requireLibrarian,async(q,r,n)=>{try{const id=adminLoanId.parse(q.params.id);r.json({success:true,...await revokeAdminLoan({id,actor:(q.session.user as any).username})});}catch(e){n(e);}});
   app.post("/api/admin/loans/:id/restore",requireLibrarian,async(q,r,n)=>{try{const id=adminLoanId.parse(q.params.id);r.json({success:true,...await restoreAdminLoan({id,actor:(q.session.user as any).username,validateMapping:validateLoanMapping})});}catch(e){n(e);}});
-  app.get("/api/loans/my",requirePatron,async(q,r,n)=>{try{const patron=q.session.user as SafePatronUser;const loans=config.digitalCirculationPluginLoansEnabled?await syncAuthoritativeLoansForPatron(patron,{client:digitalCirculation,pluginReaderEnabled:config.digitalCirculationPluginReaderEnabled,validateMapping:validateLoanMapping}):await listPatronLoans({patronId:patron.kohaPatronId,validateMapping:validateLoanMapping,pluginReaderEnabled:config.digitalCirculationPluginReaderEnabled,verifyPluginEntitlement:config.digitalCirculationPluginReaderEnabled?async(loan)=>{try{await verifyAuthoritativeReaderEntitlement({patron,localLoanId:loan.id,dependencies:{client:digitalCirculation,validateMapping:validateLoanMapping}});return true;}catch(error){if(error instanceof LoanAccessError&&error.status===503)throw error;return false;}}:undefined});r.json({loans});}catch(error){console.warn("LOAN_LIST_FAILED",{code:error instanceof KohaError?error.code:error instanceof LoanAccessError?error.code:error instanceof LoanSyncError?error.code:"INTERNAL"});n(error);}});
-  app.post("/api/loans/:loanId/return",requirePatron,async(q,r,n)=>{try{const result=await returnLoan({loanId:q.params.loanId,patronId:(q.session.user as any).kohaPatronId});r.json({success:true,loan:result.normalized});}catch(error){n(error);}});
+  app.get("/api/loans/my",requirePatron,async(q,r,n)=>{try{const patron=q.session.user as SafePatronUser;const loans=config.digitalCirculationPluginLoansEnabled?await syncAuthoritativeLoansForPatron(patron,{client:digitalCirculation,pluginReaderEnabled:config.digitalCirculationPluginReaderEnabled,pluginReturnsEnabled:config.digitalCirculationPluginReturnsEnabled,validateMapping:validateLoanMapping}):await listPatronLoans({patronId:patron.kohaPatronId,validateMapping:validateLoanMapping,pluginReaderEnabled:config.digitalCirculationPluginReaderEnabled,pluginReturnsEnabled:config.digitalCirculationPluginReturnsEnabled,verifyPluginEntitlement:config.digitalCirculationPluginReaderEnabled?async(loan)=>{try{await verifyAuthoritativeReaderEntitlement({patron,localLoanId:loan.id,dependencies:{client:digitalCirculation,validateMapping:validateLoanMapping}});return true;}catch(error){if(error instanceof LoanAccessError&&error.status===503)throw error;return false;}}:undefined});r.json({loans});}catch(error){console.warn("LOAN_LIST_FAILED",{code:error instanceof KohaError?error.code:error instanceof LoanAccessError?error.code:error instanceof LoanSyncError?error.code:"INTERNAL"});n(error);}});
+  app.post("/api/loans/:loanId/return",requirePatron,async(q,r,n)=>{try{
+    patronLoanReturnBody.parse(q.body);
+    const patron=q.session.user as SafePatronUser;
+    const result=await returnLoan({
+      loanId:q.params.loanId,
+      patronId:patron.kohaPatronId,
+      pluginReturnsEnabled:config.digitalCirculationPluginReturnsEnabled,
+      authoritativeReturn:config.digitalCirculationPluginReturnsEnabled
+        ?async({loanId})=>returnAuthoritativePatronLoan({
+          patron,
+          localLoanId:loanId,
+          dependencies:{
+            client:digitalCirculation,
+            pluginReturnsEnabled:config.digitalCirculationPluginReturnsEnabled,
+          },
+        })
+        :undefined,
+    });
+    r.json({success:true,loan:result.normalized});
+  }catch(error){n(error);}});
   app.get("/api/issues/check-active",requirePatron,async(q,r,n)=>{try{const user=q.session.user as SafePatronUser;const ebook=await ebookRepository.get(String(q.query.ebook_id??""));if(!ebook)return r.json({hasActive:false,ebookRegistered:false,request:null});const request=await prisma.ebookAccessRequest.findFirst({where:{ebookId:ebook.id,kohaPatronId:Number(user.kohaPatronId)},include:{ebook:true,issue:{include:{ebook:true}}},orderBy:{requestedAt:"desc"}});const issue=await prisma.ebookIssue.findFirst({where:{ebookId:ebook.id,kohaPatronId:Number(user.kohaPatronId)},orderBy:{issuedAt:"desc"}});if(!issue)return r.json({hasActive:false,ebookRegistered:true,ebook:ebookJson(ebook),request:request?ebookRequestJson(request):null});try{const verified=await resolvePluginEntitlement(user,issue.id,ebook.id,validateLoanMapping);const access=await authorizeLoanAccess({loanId:issue.id,patronId:user.kohaPatronId,ebookId:ebook.id,validateMapping:validateLoanMapping,pluginReaderEnabled:config.digitalCirculationPluginReaderEnabled,verifiedEntitlement:verified,assertVerifiedEntitlement:assertVerifiedAuthoritativeEntitlement});return r.json({hasActive:true,issue:issueJson(access.loan),ebookRegistered:true,ebook:ebookJson(ebook),request:request?ebookRequestJson(request):null});}catch(error){if(error instanceof LoanAccessError&&["RETURNED","EXPIRED","INVALID_MAPPING","AUTHORITATIVE_ACCESS_NOT_ENABLED"].includes(error.reason))return r.json({hasActive:false,issue:issueJson(issue),ebookRegistered:true,ebook:ebookJson(ebook),request:request?ebookRequestJson(request):null});throw error;}}catch(e){n(e);}});
   const createRequest=createEbookRequestHandler({
     digitalCirculationPluginRequestsEnabled:config.digitalCirculationPluginRequestsEnabled,

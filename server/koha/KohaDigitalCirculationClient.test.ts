@@ -33,8 +33,10 @@ const config = {
   digitalCirculationPluginRequestsEnabled: false,
   digitalCirculationPluginLoansEnabled: false,
   digitalCirculationPluginReaderEnabled: false,
+  digitalCirculationPluginReturnsEnabled: false,
   kohaDigitalCirculationRequestPath: "/contrib/jzl-digital-circulation/requests",
   kohaDigitalCirculationPatronLoansPath: "/contrib/jzl-digital-circulation/patrons/{patronId}/loans",
+  kohaDigitalCirculationLoanReturnPath: "/contrib/jzl-digital-circulation/loans/{loanId}/return",
   kohaFileRequestTimeoutMs: 30000,
   kohaAllowedUploadCategory: "EBOOK_PDF",
   kohaOauthRefreshSkewSeconds: 60,
@@ -561,5 +563,143 @@ describe("listPatronDigitalLoans errors and OAuth refresh", () => {
     expect(output).toContain(loanCommand.correlationId);
     expect(output).not.toContain("service-token");
     expect(output).not.toContain("transport-secret");
+  });
+});
+
+const returnCommand = {
+  loanId: 1,
+  patronId: 50,
+  portalRequestId: "3e5e9b3c-6e6d-4219-ab4c-71a316c663b1",
+  expectedRowVersion: 1,
+  correlationId: "85081fac-0e50-48b1-ba96-fe2871974ae2",
+};
+
+function returnSuccess(overrides: Record<string, unknown> = {}) {
+  const loanOverrides = (overrides.loan as Record<string, unknown> | undefined) ?? {};
+  const { loan: _loan, ...top } = overrides;
+  return {
+    loan: sampleLoan({
+      status: "RETURNED",
+      returned_at: "2026-07-26T12:00:00.000Z",
+      row_version: 2,
+      updated_at: "2026-07-26T12:00:00.000Z",
+      ...loanOverrides,
+    }),
+    idempotent_replay: false,
+    correlation_id: returnCommand.correlationId,
+    ...top,
+  };
+}
+
+describe("returnLoan request construction", () => {
+  it("POSTs the exact wire contract to the configured return path", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(json(returnSuccess()));
+    const { client, tokenClient } = setup();
+    await expect(client.returnLoan(returnCommand)).resolves.toMatchObject({ ok: true });
+    expect(tokenClient.getServiceAccessToken).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toBe("http://koha.test/api/v1/contrib/jzl-digital-circulation/loans/1/return");
+    expect(init?.method).toBe("POST");
+    expect(init?.headers).toMatchObject({
+      Accept: "application/json",
+      Authorization: "Bearer service-token",
+      "Content-Type": "application/json",
+      "X-Correlation-ID": returnCommand.correlationId,
+    });
+    expect(init?.headers).not.toHaveProperty("Cookie");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      patron_id: 50,
+      portal_request_id: returnCommand.portalRequestId,
+      expected_row_version: 1,
+    });
+  });
+
+  it.each([
+    ["zero loan", { ...returnCommand, loanId: 0 }],
+    ["malformed portal request", { ...returnCommand, portalRequestId: "nope" }],
+    ["extra field", { ...returnCommand, actorId: 53 }],
+  ])("rejects %s before network access", async (_label, invalid) => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    const { client, tokenClient } = setup();
+    await expect(client.returnLoan(invalid as typeof returnCommand)).resolves.toMatchObject({
+      ok: false,
+      code: "INVALID_INPUT",
+      httpStatus: null,
+    });
+    expect(tokenClient.getServiceAccessToken).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("returnLoan success and errors", () => {
+  it("accepts a strict RETURNED envelope and normalizes timestamps", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(json(returnSuccess({
+      loan: {
+        started_at: "2026-07-24 17:27:14",
+        due_at: "2026-08-07 17:27:14",
+        returned_at: "2026-07-26 12:00:00",
+        created_at: "2026-07-24 17:27:14",
+        updated_at: "2026-07-26 12:00:00",
+      },
+    })));
+    const result = await setup().client.returnLoan(returnCommand);
+    expect(result).toMatchObject({ ok: true, httpStatus: 200 });
+    if (!result.ok) throw new Error("expected success");
+    expect(result.response.loan).toMatchObject({
+      status: "RETURNED",
+      returned_at: "2026-07-26T12:00:00.000Z",
+      row_version: 2,
+    });
+  });
+
+  it("rejects ACTIVE success payloads", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(json(returnSuccess({ loan: { status: "ACTIVE", returned_at: null } })));
+    await expect(setup().client.returnLoan(returnCommand)).resolves.toMatchObject({
+      ok: false,
+      code: "INVALID_UPSTREAM_RESPONSE",
+    });
+  });
+
+  it.each([
+    [400, "INVALID_INPUT", false],
+    [401, "AUTHENTICATION_REQUIRED", false],
+    [403, "SERVICE_ACCOUNT_NOT_AUTHORIZED", false],
+    [404, "LOAN_NOT_FOUND", false],
+    [409, "LOAN_CORRELATION_MISMATCH", false],
+    [409, "VERSION_CONFLICT", false],
+    [409, "LOAN_NOT_RETURNABLE", false],
+    [500, "INTERNAL_ERROR", true],
+    [503, "DIGITAL_CIRCULATION_UNAVAILABLE", true],
+  ] as const)("maps HTTP %i %s", async (status, code, retryable) => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ error: { code, message: "Safe." } }, status));
+    await expect(setup().client.returnLoan(returnCommand)).resolves.toEqual({
+      ok: false,
+      httpStatus: status,
+      code,
+      message: status === 401 ? "Koha authentication was rejected." : "Safe.",
+      retryable,
+    });
+  });
+
+  it("clears the token and retries once after 401", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(json({ error: { code: "AUTHENTICATION_REQUIRED", message: "Expired." } }, 401))
+      .mockResolvedValueOnce(json(returnSuccess()));
+    const { client, tokenClient } = setup();
+    tokenClient.getServiceAccessToken
+      .mockResolvedValueOnce("expired-token")
+      .mockResolvedValueOnce("fresh-token");
+    await expect(client.returnLoan(returnCommand)).resolves.toMatchObject({ ok: true });
+    expect(tokenClient.clearServiceAccessToken).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("normalizes transport failures as NETWORK_ERROR", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("offline"));
+    await expect(setup().client.returnLoan(returnCommand)).resolves.toMatchObject({
+      ok: false,
+      code: "NETWORK_ERROR",
+      retryable: true,
+    });
   });
 });

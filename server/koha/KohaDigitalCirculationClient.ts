@@ -10,6 +10,10 @@ import type {
   KohaDigitalLoanListErrorCode,
   KohaDigitalLoanListResponse,
   KohaDigitalLoanListResult,
+  KohaDigitalLoanReturnCommand,
+  KohaDigitalLoanReturnErrorCode,
+  KohaDigitalLoanReturnResponse,
+  KohaDigitalLoanReturnResult,
   KohaDigitalRequestCommand,
   KohaDigitalRequestErrorCode,
   KohaDigitalRequestResponse,
@@ -144,6 +148,32 @@ const loanListErrorStatus = {
   DIGITAL_CIRCULATION_UNAVAILABLE: 503,
 } as const satisfies Record<string, number>;
 
+const loanReturnCommandSchema = z.object({
+  loanId: positiveSafeInteger,
+  patronId: positiveSafeInteger,
+  portalRequestId: uuid,
+  expectedRowVersion: positiveSafeInteger,
+  correlationId: uuid,
+}).strict();
+
+const loanReturnResponseSchema = z.object({
+  loan: loanSchema,
+  idempotent_replay: z.boolean(),
+  correlation_id: uuid,
+}).strict();
+
+const loanReturnErrorStatus = {
+  INVALID_INPUT: 400,
+  AUTHENTICATION_REQUIRED: 401,
+  SERVICE_ACCOUNT_NOT_AUTHORIZED: 403,
+  LOAN_NOT_FOUND: 404,
+  LOAN_CORRELATION_MISMATCH: 409,
+  VERSION_CONFLICT: 409,
+  LOAN_NOT_RETURNABLE: 409,
+  INTERNAL_ERROR: 500,
+  DIGITAL_CIRCULATION_UNAVAILABLE: 503,
+} as const satisfies Record<string, number>;
+
 type UpstreamErrorCode = keyof typeof errorStatus;
 type TokenClient = Pick<KohaClient, "getServiceAccessToken" | "clearServiceAccessToken">;
 
@@ -245,6 +275,26 @@ export class KohaDigitalCirculationClient {
       patronId: parsed.data.patronId!,
       page: parsed.data.page!,
       perPage: parsed.data.perPage!,
+      correlationId: parsed.data.correlationId!,
+    }, 0);
+  }
+
+  async returnLoan(command: KohaDigitalLoanReturnCommand): Promise<KohaDigitalLoanReturnResult> {
+    const parsed = loanReturnCommandSchema.safeParse(command);
+    if (!parsed.success) {
+      return {
+        ok: false,
+        httpStatus: null,
+        code: "INVALID_INPUT",
+        message: "The digital loan return command is invalid.",
+        retryable: false,
+      };
+    }
+    return this.sendLoanReturn({
+      loanId: parsed.data.loanId!,
+      patronId: parsed.data.patronId!,
+      portalRequestId: parsed.data.portalRequestId!,
+      expectedRowVersion: parsed.data.expectedRowVersion!,
       correlationId: parsed.data.correlationId!,
     }, 0);
   }
@@ -513,6 +563,130 @@ export class KohaDigitalCirculationClient {
       httpStatus,
       code: "INVALID_UPSTREAM_RESPONSE",
       message: "Koha returned an invalid digital circulation loan response.",
+      retryable: false,
+    };
+  }
+
+  private async sendLoanReturn(
+    command: KohaDigitalLoanReturnCommand,
+    retryCount: 0 | 1,
+  ): Promise<KohaDigitalLoanReturnResult> {
+    const pathTemplate = this.config.kohaDigitalCirculationLoanReturnPath;
+    const path = pathTemplate.replace("{loanId}", encodeURIComponent(String(command.loanId)));
+    const body = JSON.stringify({
+      patron_id: command.patronId,
+      portal_request_id: command.portalRequestId,
+      expected_row_version: command.expectedRowVersion,
+    });
+
+    let response: Response;
+    try {
+      const token = await this.client.getServiceAccessToken();
+      response = await fetch(`${this.config.kohaApiUrl}${path}`, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          "X-Correlation-ID": command.correlationId,
+        },
+        body,
+        signal: AbortSignal.timeout(this.config.kohaFileRequestTimeoutMs),
+      });
+    } catch {
+      console.info("KOHA_DIGITAL_LOAN_RETURN_RESULT", {
+        correlationId: command.correlationId,
+        loanId: command.loanId,
+        patronId: command.patronId,
+        portalRequestId: command.portalRequestId,
+        httpStatus: null,
+        code: "NETWORK_ERROR",
+        retryCount,
+      });
+      return {
+        ok: false,
+        httpStatus: null,
+        code: "NETWORK_ERROR",
+        message: "The Koha digital circulation service is unavailable.",
+        retryable: true,
+      };
+    }
+
+    if (response.status === 401 && retryCount === 0) {
+      this.client.clearServiceAccessToken();
+      return this.sendLoanReturn(command, 1);
+    }
+
+    const raw = await this.parseJson(response);
+    const result = response.status === 200
+      ? this.parseLoanReturnSuccess(raw, command)
+      : this.parseLoanReturnError(response.status, raw);
+    const resultCode = result.ok === true ? "OK" : result.code;
+    console.info("KOHA_DIGITAL_LOAN_RETURN_RESULT", {
+      correlationId: command.correlationId,
+      loanId: command.loanId,
+      patronId: command.patronId,
+      portalRequestId: command.portalRequestId,
+      httpStatus: response.status,
+      code: resultCode,
+      retryCount,
+    });
+    return result;
+  }
+
+  private parseLoanReturnSuccess(
+    raw: unknown,
+    command: KohaDigitalLoanReturnCommand,
+  ): KohaDigitalLoanReturnResult {
+    const parsed = loanReturnResponseSchema.safeParse(raw);
+    if (!parsed.success) return this.invalidLoanReturnResponse(200);
+    const response = parsed.data as KohaDigitalLoanReturnResponse;
+    if (
+      response.loan.loan_id !== command.loanId
+      || response.loan.patron_id !== command.patronId
+      || response.loan.portal_request_id !== command.portalRequestId
+      || response.correlation_id !== command.correlationId
+      || (response.loan.status !== "RETURNED" && response.loan.status !== "ACTIVE")
+    ) {
+      return this.invalidLoanReturnResponse(200);
+    }
+    if (response.loan.status !== "RETURNED") {
+      return this.invalidLoanReturnResponse(200);
+    }
+    return { ok: true, httpStatus: 200, response };
+  }
+
+  private parseLoanReturnError(httpStatus: number, raw: unknown): KohaDigitalLoanReturnResult {
+    if (httpStatus === 401) {
+      return {
+        ok: false,
+        httpStatus,
+        code: "AUTHENTICATION_REQUIRED",
+        message: "Koha authentication was rejected.",
+        retryable: false,
+      };
+    }
+    const parsed = errorEnvelopeSchema.safeParse(raw);
+    if (!parsed.success) return this.invalidLoanReturnResponse(httpStatus);
+    const code = parsed.data.error.code as keyof typeof loanReturnErrorStatus;
+    if (!(code in loanReturnErrorStatus) || loanReturnErrorStatus[code] !== httpStatus) {
+      return this.invalidLoanReturnResponse(httpStatus);
+    }
+    return {
+      ok: false,
+      httpStatus,
+      code: code as KohaDigitalLoanReturnErrorCode,
+      message: parsed.data.error.message,
+      retryable: code === "DIGITAL_CIRCULATION_UNAVAILABLE" || code === "INTERNAL_ERROR",
+    };
+  }
+
+  private invalidLoanReturnResponse(httpStatus: number): KohaDigitalLoanReturnResult {
+    return {
+      ok: false,
+      httpStatus,
+      code: "INVALID_UPSTREAM_RESPONSE",
+      message: "Koha returned an invalid digital circulation loan return response.",
       retryable: false,
     };
   }

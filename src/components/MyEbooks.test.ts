@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canOpenLoan, groupLoans, readerActionLabel, readingStatusLabel, remainingTimeLabel } from "./MyEbooks";
+import { canOpenLoan, canReturnLoan, groupLoans, readerActionLabel, readingStatusLabel, remainingTimeLabel } from "./MyEbooks";
 import type { MyEbookLoan } from "../types";
 
 function loan(status: MyEbookLoan["status"], id: string = status): MyEbookLoan {
@@ -15,6 +15,7 @@ function loan(status: MyEbookLoan["status"], id: string = status): MyEbookLoan {
     returned_at: status === "returned" ? "2026-07-15T12:00:00.000Z" : null,
     status,
     can_read: status === "active",
+    can_return: status === "active",
     remaining_seconds: status === "active" ? 3600 : 0,
     reader_issue_id: id
   };
@@ -47,9 +48,15 @@ describe("My eBooks presentation", () => {
     expect(canOpenLoan(loan("returned"))).toBe(false);
   });
 
-  it("keeps plugin shadows non-openable even when status is active", () => {
-    const pluginShadow = { ...loan("active", "plugin-shadow"), can_read: false, remaining_seconds: 0 };
+  it("shows Return when can_return is true even if can_read is false", () => {
+    const pluginShadow = { ...loan("active", "plugin-shadow"), can_read: false, can_return: true, remaining_seconds: 0 };
     expect(canOpenLoan(pluginShadow)).toBe(false);
+    expect(canReturnLoan(pluginShadow)).toBe(true);
+  });
+
+  it("hides Return when can_return is false", () => {
+    expect(canReturnLoan({ ...loan("active"), can_return: false })).toBe(false);
+    expect(canReturnLoan(loan("returned"))).toBe(false);
   });
 
   it("opens Read only when the server marks can_read true", () => {
@@ -67,5 +74,10 @@ describe("My eBooks presentation", () => {
 
   it("treats an empty loan list as a normal grouped state", () => {
     expect(groupLoans([])).toEqual({ active: [], expired: [], returned: [], invalid: [] });
+  });
+
+  it("never relies on plugin identity fields in the DTO", () => {
+    const dto = loan("active");
+    expect(JSON.stringify(dto)).not.toMatch(/pluginLoanId|pluginRequestId|rowVersion|authority|portal_request/i);
   });
 });

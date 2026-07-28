@@ -16,11 +16,12 @@ Verified checkpoint commit (update after each handoff commit): see `git rev-pars
 | `DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED` | `false` (default; restored after live verify) |
 | `DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED` | `false` |
 | `DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED` | `true` (local controlled) |
+| `DIGITAL_CIRCULATION_PLUGIN_RETURNS_ENABLED` | `false` (Phase 4B implemented; not live-verified) |
 | `PDF_STORAGE_MODE` | `koha` |
 | Request ↔ shadow correlation | complete |
 | PDF.js navigation | live verified |
 | Progress persistence / restore | live verified |
-| Lifecycle write-back | **not started** |
+| Phase 4B patron return | **implemented in source, disabled, not live-verified** |
 
 ---
 
@@ -78,6 +79,7 @@ RC7 is the required Digital Circulation plugin KPZ for controlled live work with
 - **Authoritative plugin loan synchronization**: when enabled, My Loans syncs from plugin `GET /patrons/{patron_id}/loans` into `KOHA_PLUGIN` shadows and links `EbookAccessRequest.issueId` to that shadow (null → repair; conflict → fail closed). Local request status is not rewritten by sync.
 - **Digital Circulation timestamps**: naive plugin timestamps are normalized to UTC at `KohaDigitalCirculationClient` (`digitalCirculationTimestamps.ts`); host timezone must not alter instants.
 - **Authoritative reader entitlement (Phase 4A)**: when `DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED=true`, KOHA_PLUGIN reader access requires fresh plugin loan-read verification and an opaque server-side entitlement proof. Default remains `false`.
+- **Authoritative patron return (Phase 4B)**: when `DIGITAL_CIRCULATION_PLUGIN_RETURNS_ENABLED=true`, KOHA_PLUGIN My eBooks return calls the plugin return endpoint server-side, syncs the RETURNED shadow, and invalidates ReaderSessions. Default remains `false`. Not live-verified yet.
 
 ---
 
@@ -115,8 +117,9 @@ RC7 is the required Digital Circulation plugin KPZ for controlled live work with
 - Idempotent plugin-shadow reconciliation by `pluginLoanId`
 - Feature-flagged My Loans integration (`DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED`, default `false`)
 - Phase 4A authoritative protected-reader entitlement — implemented and locally live-verified; flag remains default `false` — see `docs/PHASE4A_AUTHORITATIVE_READER_ENTITLEMENT.md`
+- Phase 4B authoritative patron return — implemented behind `DIGITAL_CIRCULATION_PLUGIN_RETURNS_ENABLED` (default `false`); **not** live-verified — see `docs/PHASE4B_AUTHORITATIVE_PATRON_RETURN.md`
 
-Not implemented yet: portal return / renew / revoke submission, expiry write-back, production portal service architecture. Reader entitlement is **not** production-enabled; local live verification is complete.
+Not implemented yet: renew / revoke submission, expiry write-back, production portal service architecture. Next step after Phase 4B code: checkpoint / deploy-controlled live return verification. Reader entitlement and returns remain **not** production-enabled.
 
 ---
 
@@ -168,6 +171,8 @@ Apply with the repository Prisma migrate commands below. Do not invent alternate
 |------|---------|---------|
 | `DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED` | `false` | Enables portal → plugin request creation orchestration |
 | `DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED` | `false` | Enables authoritative My Loans sync from plugin loan-read API |
+| `DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED` | `false` | Enables authoritative reader entitlement for KOHA_PLUGIN |
+| `DIGITAL_CIRCULATION_PLUGIN_RETURNS_ENABLED` | `false` | Enables authoritative patron return for KOHA_PLUGIN |
 | `KOHA_USE_SIMULATED` | `false` | Simulated Koha for isolated tests; keep `false` for live Koha work |
 | `ISSUE_EXPIRY_JOB_ENABLED` | `true` | Local expiry job for **LOCAL** issues only |
 | `PDF_WATERMARK_ENABLED` | `false` | Optional watermark behavior |
@@ -179,6 +184,7 @@ Related path configuration (relative to `KOHA_API_URL`):
 
 - `KOHA_DIGITAL_CIRCULATION_REQUEST_PATH`
 - `KOHA_DIGITAL_CIRCULATION_PATRON_LOANS_PATH` (must include `{patronId}`)
+- `KOHA_DIGITAL_CIRCULATION_LOAN_RETURN_PATH` (must include `{loanId}`)
 
 ---
 
@@ -203,8 +209,11 @@ Copy `.env.example` to `.env` and replace placeholders. Never commit `.env`.
 | `SESSION_TABLE_NAME` | optional | PG session table | `portal_sessions` | yes |
 | `DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED` | optional | Request orchestration flag | `false` | yes |
 | `DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED` | optional | Loan sync flag | `false` | yes |
+| `DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED` | optional | Reader entitlement flag | `false` | yes |
+| `DIGITAL_CIRCULATION_PLUGIN_RETURNS_ENABLED` | optional | Patron return flag | `false` | yes |
 | `KOHA_DIGITAL_CIRCULATION_REQUEST_PATH` | optional | Plugin request path | `/contrib/jzl-digital-circulation/requests` | yes |
 | `KOHA_DIGITAL_CIRCULATION_PATRON_LOANS_PATH` | optional | Plugin patron loans path | `/contrib/jzl-digital-circulation/patrons/{patronId}/loans` | yes |
+| `KOHA_DIGITAL_CIRCULATION_LOAN_RETURN_PATH` | optional | Plugin loan return path | `/contrib/jzl-digital-circulation/loans/{loanId}/return` | yes |
 | `PDF_STORAGE_MODE` | yes | Must be `koha` | `koha` | yes |
 | `PDF_READER_IDLE_TIMEOUT_MS` | optional | Reader idle timeout | `300000` | yes |
 | `KOHA_EBOOK_METADATA_PATH` | optional | EbookContent metadata | `/contrib/ebookcontent/ebooks/{biblioId}/metadata` | yes |
@@ -390,14 +399,15 @@ Therefore live sync could not be completed against that empty portal database. P
 ## Known limitations
 
 - Phase 4A reader entitlement is implemented and locally live-verified, but remains **disabled by default** (`DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED=false`)
+- Phase 4B authoritative patron return is implemented but **not live-verified**; remains **disabled by default** (`DIGITAL_CIRCULATION_PLUGIN_RETURNS_ENABLED=false`)
 - Upstream EbookContent does not accept suffix Range forms such as `bytes=-N` (416); absolute ranges work
-- No portal return submission to Koha
 - No renewal submission
 - No revocation submission
 - No expiry write-back to Koha
 - No production portal service architecture (systemd/nginx/pm2, etc.)
 - Local Windows environment is the approved controlled target for continuation
 - Loan sync feature flag defaults to `false` in `.env.example` (local controlled may set `true`)
+- Next step: checkpoint / deploy-controlled live return verification (renewal/revocation/expiry remain out of scope)
 
 ---
 
@@ -412,7 +422,8 @@ Therefore live sync could not be completed against that empty portal database. P
 - Do not convert `LOCAL` rows into `KOHA_PLUGIN`
 - Do not perform Koha writes from My Loans synchronization (read + local shadow upsert only)
 - Do not leave `DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED=true` after a controlled verification unit; restore `false` unless a release decision says otherwise
-- Do not implement return/renewal/revocation/expiry write-back without a separately authorized unit
+- Do not enable `DIGITAL_CIRCULATION_PLUGIN_RETURNS_ENABLED` against live data until a separately authorized live return verification unit
+- Do not implement renewal/revocation/expiry write-back without a separately authorized unit
 
 ---
 
@@ -465,12 +476,17 @@ Phase 4A is implemented and locally live-verified. The feature flag remains disa
 
 ## Current next task
 
-Authoritative **lifecycle write-back**, beginning with the **patron return** workflow (separately authorized). Then renewal, staff revocation, and automatic expiry synchronization. Do not begin those units until explicitly authorized. Production deployment and default-enabling the reader flag remain out of scope until separately decided.
+Phase 4A is complete. Phase 4B authoritative patron return is **implemented in portal source** behind `DIGITAL_CIRCULATION_PLUGIN_RETURNS_ENABLED=false` and is **not live-verified**.
+
+Next controlled unit (separately authorized): checkpoint/deploy-controlled live return verification. Do **not** enable the returns flag or return controlled live loan `3` until that unit authorizes it.
+
+Renewal, staff revocation, and automatic expiry synchronization remain out of scope until separately authorized. Production deployment and default-enabling reader/returns flags remain out of scope until separately decided.
 
 ---
 
 ## Related documentation
 
+- `docs/PHASE4B_AUTHORITATIVE_PATRON_RETURN.md`
 - `docs/PHASE4A_AUTHORITATIVE_READER_ENTITLEMENT.md`
 - `docs/PROJECT_CHECKPOINT_PHASE3B.md`
 - `docs/PHASE3B_SCHEMA_AND_ACCESS_ISOLATION.md`

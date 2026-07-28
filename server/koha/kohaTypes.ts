@@ -180,3 +180,44 @@ export type KohaDigitalLoanListResult =
       message: string;
       retryable: boolean;
     };
+
+export interface KohaDigitalLoanReturnCommand {
+  loanId: number;
+  patronId: number;
+  portalRequestId: string;
+  expectedRowVersion: number;
+  correlationId: string;
+}
+
+export interface KohaDigitalLoanReturnResponse {
+  loan: KohaDigitalLoan;
+  idempotent_replay: boolean;
+  correlation_id: string;
+}
+
+export type KohaDigitalLoanReturnErrorCode =
+  | "INVALID_INPUT"
+  | "AUTHENTICATION_REQUIRED"
+  | "SERVICE_ACCOUNT_NOT_AUTHORIZED"
+  | "LOAN_NOT_FOUND"
+  | "LOAN_CORRELATION_MISMATCH"
+  | "VERSION_CONFLICT"
+  | "LOAN_NOT_RETURNABLE"
+  | "DIGITAL_CIRCULATION_UNAVAILABLE"
+  | "INTERNAL_ERROR"
+  | "INVALID_UPSTREAM_RESPONSE"
+  | "NETWORK_ERROR";
+
+export type KohaDigitalLoanReturnResult =
+  | {
+      ok: true;
+      httpStatus: 200;
+      response: KohaDigitalLoanReturnResponse;
+    }
+  | {
+      ok: false;
+      httpStatus: number | null;
+      code: KohaDigitalLoanReturnErrorCode;
+      message: string;
+      retryable: boolean;
+    };

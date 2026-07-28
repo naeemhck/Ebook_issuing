@@ -34,6 +34,10 @@ export function canOpenLoan(loan: MyEbookLoan) {
   return loan.status === "active" && loan.can_read;
 }
 
+export function canReturnLoan(loan: MyEbookLoan) {
+  return loan.can_return === true;
+}
+
 export function readerActionLabel(loan: MyEbookLoan) {
   return readingStatusLabel(loan) === "Not started" ? "Read" : "Continue reading";
 }
@@ -54,9 +58,10 @@ function dateLabel(value: string) {
 }
 
 function LoanCard({ loan, onRead, onReturn, returning, opening }: { key?: string; loan: MyEbookLoan; onRead: Props["onRead"]; onReturn: Props["onReturn"]; returning: boolean; opening: boolean }) {
-  const active = canOpenLoan(loan);
+  const readable = canOpenLoan(loan);
+  const returnable = canReturnLoan(loan);
   const statusLabel = loan.status === "invalid" ? "Unavailable" : loan.status[0].toUpperCase() + loan.status.slice(1);
-  return <article className={`border bg-white p-5 shadow-sm ${active ? "border-green-300" : "border-black/10"}`}>
+  return <article className={`border bg-white p-5 shadow-sm ${readable ? "border-green-300" : "border-black/10"}`}>
     <div className="flex flex-col gap-4 sm:flex-row">
       <div className="h-28 w-20 shrink-0 overflow-hidden border border-black/10 bg-slate-100 flex items-center justify-center">
         {loan.cover_url ? <img src={loan.cover_url} alt={`Cover of ${loan.title}`} className="h-full w-full object-cover" /> : <BookOpen className="h-9 w-9 text-slate-400" aria-hidden="true" />}
@@ -64,17 +69,17 @@ function LoanCard({ loan, onRead, onReturn, returning, opening }: { key?: string
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div><h3 className="font-serif text-xl font-black leading-tight">{loan.title}</h3><p className="mt-1 text-sm text-black/60">By {loan.author || "Unknown author"}</p></div>
-          <span className={`px-2 py-1 text-[10px] font-bold uppercase tracking-wider ${active ? "bg-green-100 text-green-900" : loan.status === "expired" ? "bg-red-100 text-red-900" : "bg-slate-100 text-slate-700"}`}>{statusLabel}</span>
+          <span className={`px-2 py-1 text-[10px] font-bold uppercase tracking-wider ${readable ? "bg-green-100 text-green-900" : loan.status === "expired" ? "bg-red-100 text-red-900" : "bg-slate-100 text-slate-700"}`}>{statusLabel}</span>
         </div>
         <dl className="mt-4 grid gap-2 text-xs sm:grid-cols-2">
           <div><dt className="font-mono uppercase text-black/45">Borrowed</dt><dd className="font-semibold">{dateLabel(loan.issued_at)}</dd></div>
           <div><dt className="font-mono uppercase text-black/45">Due</dt><dd className="font-semibold">{dateLabel(loan.due_at)}</dd></div>
         </dl>
-        <p className={`mt-3 flex items-center gap-1.5 text-sm font-bold ${active ? "text-green-800" : "text-black/50"}`}><Clock className="h-4 w-4" aria-hidden="true" />{active ? remainingTimeLabel(loan.due_at) : loan.status === "returned" && loan.returned_at ? `Returned ${dateLabel(loan.returned_at)}` : statusLabel}</p>
-        {active && <p className="mt-1 text-xs font-semibold text-slate-500">Reading status: {readingStatusLabel(loan)}</p>}
-        {active && <div className="mt-4 flex flex-wrap gap-3">
-          <button type="button" disabled={opening || returning} onClick={() => onRead(loan)} className="cui-primary-button inline-flex items-center gap-2 disabled:opacity-50"><BookOpen className="h-4 w-4" />{opening ? "Opening reader..." : readerActionLabel(loan)}</button>
-          <button type="button" disabled={returning || opening} onClick={() => onReturn(loan)} className="inline-flex items-center gap-2 border border-red-300 px-4 py-2 text-sm font-bold text-red-800 hover:bg-red-50 disabled:opacity-50"><RotateCcw className="h-4 w-4" />{returning ? "Returning..." : "Return eBook"}</button>
+        <p className={`mt-3 flex items-center gap-1.5 text-sm font-bold ${readable ? "text-green-800" : "text-black/50"}`}><Clock className="h-4 w-4" aria-hidden="true" />{readable ? remainingTimeLabel(loan.due_at) : loan.status === "returned" && loan.returned_at ? `Returned ${dateLabel(loan.returned_at)}` : statusLabel}</p>
+        {readable && <p className="mt-1 text-xs font-semibold text-slate-500">Reading status: {readingStatusLabel(loan)}</p>}
+        {(readable || returnable) && <div className="mt-4 flex flex-wrap gap-3">
+          {readable && <button type="button" disabled={opening || returning} onClick={() => onRead(loan)} className="cui-primary-button inline-flex items-center gap-2 disabled:opacity-50"><BookOpen className="h-4 w-4" />{opening ? "Opening reader..." : readerActionLabel(loan)}</button>}
+          {returnable && <button type="button" disabled={returning || opening} onClick={() => onReturn(loan)} className="inline-flex items-center gap-2 border border-red-300 px-4 py-2 text-sm font-bold text-red-800 hover:bg-red-50 disabled:opacity-50"><RotateCcw className="h-4 w-4" />{returning ? "Returning..." : "Return eBook"}</button>}
         </div>}
       </div>
     </div>

@@ -20,12 +20,18 @@ request persistence in this unit.
 ```dotenv
 DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED=false
 DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED=false
+DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED=false
+DIGITAL_CIRCULATION_PLUGIN_RETURNS_ENABLED=false
 KOHA_DIGITAL_CIRCULATION_REQUEST_PATH=/contrib/jzl-digital-circulation/requests
 KOHA_DIGITAL_CIRCULATION_PATRON_LOANS_PATH=/contrib/jzl-digital-circulation/patrons/{patronId}/loans
+KOHA_DIGITAL_CIRCULATION_LOAN_RETURN_PATH=/contrib/jzl-digital-circulation/loans/{loanId}/return
 ```
 
 Loan synchronization uses `listPatronDigitalLoans` from the same client and OAuth
-stack. See `docs/PHASE3B_PORTAL_LOAN_SYNC_FOUNDATION.md`.
+stack. Authoritative patron return uses `returnLoan` (server-side only) when
+`DIGITAL_CIRCULATION_PLUGIN_RETURNS_ENABLED=true`. See
+`docs/PHASE3B_PORTAL_LOAN_SYNC_FOUNDATION.md` and
+`docs/PHASE4B_AUTHORITATIVE_PATRON_RETURN.md`.
 
 `KOHA_API_URL` already includes the Koha `/api/v1` base in this project.
 Consequently, the configured relative path produces the full endpoint:
@@ -99,9 +105,26 @@ and retry count. Tokens, secrets, authorization headers, raw headers,
 environment variables, database details, PDF paths, and raw transport errors
 are never logged or returned.
 
+## Return operation
+
+`returnLoan` posts:
+
+```text
+POST /api/v1/contrib/jzl-digital-circulation/loans/{loan_id}/return
+```
+
+Command (validated, strict): `{ loanId, patronId, portalRequestId, expectedRowVersion, correlationId }`.
+
+Wire body: `{ patron_id, portal_request_id, expected_row_version }` with
+`X-Correlation-ID`. Success requires a `RETURNED` loan bound to the command
+identities, plus `idempotent_replay` and matching `correlation_id`.
+
+Normalized errors include `LOAN_NOT_FOUND`, `LOAN_CORRELATION_MISMATCH`,
+`VERSION_CONFLICT`, `LOAN_NOT_RETURNABLE`, auth/input/unavailable codes, plus
+local `NETWORK_ERROR` / `INVALID_UPSTREAM_RESPONSE`.
+
 ## Next controlled integration step
 
-A later unit may add orchestration that generates UUIDs and chooses between the
-existing PostgreSQL workflow and this client under the disabled feature flag.
-That step must preserve the existing route contract, be separately tested, and
-be enabled only after controlled portal-to-Koha verification.
+Request orchestration and loan sync are already wired behind their flags.
+Patron return is implemented behind `DIGITAL_CIRCULATION_PLUGIN_RETURNS_ENABLED`
+(default `false`). Enable only after controlled portal-to-Koha return verification.

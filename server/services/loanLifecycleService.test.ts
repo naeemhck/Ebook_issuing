@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { EbookStatus, IssueAuthority, IssueStatus } from "@prisma/client";
 import {
   authorizeLoanAccess,
@@ -72,8 +72,8 @@ describe("loan lifecycle service", () => {
     const loans = await listPatronLoans({ patronId: 53, now, validateMapping: async () => true, repository: fake.repository });
     expect(fake.listedPatron()).toBe(53);
     expect(loans).toHaveLength(1);
-    expect(loans[0]).toMatchObject({ loan_id: "loan-1", status: "active", can_read: true, reader_issue_id: "loan-1", reading_progress: { locationType: "PAGE", locationValue: "12", totalSeconds: 125 } });
-    expect(JSON.stringify(loans[0])).not.toMatch(/kohaPatronId|storageKey|token|path/i);
+    expect(loans[0]).toMatchObject({ loan_id: "loan-1", status: "active", can_read: true, can_return: true, reader_issue_id: "loan-1", reading_progress: { locationType: "PAGE", locationValue: "12", totalSeconds: 125 } });
+    expect(JSON.stringify(loans[0])).not.toMatch(/kohaPatronId|storageKey|token|path|pluginLoanId|rowVersion|authority/i);
   });
 
   it("allows only an active, owned, currently mapped loan", async () => {
@@ -104,6 +104,23 @@ describe("loan lifecycle service", () => {
     expect(first.loan.revokedAt).toEqual(now);
     expect(second.normalized.status).toBe("returned");
     expect(second.normalized.can_read).toBe(false);
+    expect(second.normalized.can_return).toBe(false);
+  });
+
+  it("keeps LOCAL return on the existing path without calling authoritative return", async () => {
+    const fake = fakeRepository([record()]);
+    const authoritativeReturn = vi.fn();
+    const result = await returnLoan({
+      loanId: "loan-1",
+      patronId: 53,
+      now,
+      repository: fake.repository,
+      pluginReturnsEnabled: true,
+      authoritativeReturn,
+    });
+    expect(authoritativeReturn).not.toHaveBeenCalled();
+    expect(result.normalized.status).toBe("returned");
+    expect(fake.rows.get("loan-1")?.authority ?? IssueAuthority.LOCAL).toBe(IssueAuthority.LOCAL);
   });
 
   it("does not reveal whether another patron's loan can be returned", async () => {
@@ -123,7 +140,15 @@ describe("loan lifecycle service", () => {
     });
     const fake = fakeRepository([pluginLoan]);
     const loans = await listPatronLoans({ patronId: 53, now, validateMapping: async () => true, repository: fake.repository });
-    expect(loans[0]).toMatchObject({ loan_id: "plugin-loan-1", status: "active", can_read: false });
+    expect(loans[0]).toMatchObject({ loan_id: "plugin-loan-1", status: "active", can_read: false, can_return: false });
+    const loansWithReturns = await listPatronLoans({
+      patronId: 53,
+      now,
+      validateMapping: async () => true,
+      repository: fake.repository,
+      pluginReturnsEnabled: true,
+    });
+    expect(loansWithReturns[0]).toMatchObject({ can_read: false, can_return: true });
     await expect(
       authorizeLoanAccess({ loanId: "plugin-loan-1", patronId: 53, ebookId: "ebook-1", now, validateMapping: async () => true, repository: fake.repository })
     ).rejects.toMatchObject({ status: 403, code: "LOAN_ACCESS_DENIED", reason: "AUTHORITATIVE_ACCESS_NOT_ENABLED" });

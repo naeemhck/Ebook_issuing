@@ -126,6 +126,7 @@ describe("Phase 3B plugin loan schema and access isolation", () => {
         loan_id: "shadow-1",
         status: "active",
         can_read: false,
+        can_return: false,
         reader_issue_id: "shadow-1"
       })
     ]);

@@ -54,6 +54,8 @@ type SyncDependencies = {
   db?: typeof prisma;
   /** When true, can_read may become true for ACTIVE authoritative loans after mapping validation. */
   pluginReaderEnabled?: boolean;
+  /** When true, can_return may become true for ACTIVE authoritative loans. */
+  pluginReturnsEnabled?: boolean;
   validateMapping?: MappingValidator;
 };
 
@@ -128,8 +130,16 @@ function mapStatus(status: KohaDigitalLoan["status"]): IssueStatus {
   return status as IssueStatus;
 }
 
-function toBrowserLoan(issue: LoanRecord, now: Date, pluginReaderCanRead = false): BrowserLoan {
-  return normalizedLoan(issue, effectiveLoanStatus(issue, now, true), now, { pluginReaderCanRead });
+function toBrowserLoan(
+  issue: LoanRecord,
+  now: Date,
+  pluginReaderCanRead = false,
+  pluginReturnsEnabled = false,
+): BrowserLoan {
+  return normalizedLoan(issue, effectiveLoanStatus(issue, now, true), now, {
+    pluginReaderCanRead,
+    pluginReturnsEnabled,
+  });
 }
 
 /** Identity + lifecycle counters (excludes timestamps). Used for equal-rowVersion conflict detection. */
@@ -425,6 +435,11 @@ export async function syncAuthoritativeLoansForPatron(
         : false;
       pluginReaderCanRead = mappingOk;
     }
-    return toBrowserLoan(shadow as LoanRecord, now, pluginReaderCanRead);
+    return toBrowserLoan(
+      shadow as LoanRecord,
+      now,
+      pluginReaderCanRead,
+      dependencies.pluginReturnsEnabled === true,
+    );
   }));
 }

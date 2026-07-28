@@ -62,6 +62,8 @@ export type BrowserLoan = {
   returned_at: string | null;
   status: LoanStatus;
   can_read: boolean;
+  /** Server-computed: LOCAL active loans, or KOHA_PLUGIN active when returns flag is enabled. */
+  can_return: boolean;
   remaining_seconds: number;
   reader_issue_id: string;
   reading_progress: {
@@ -148,11 +150,17 @@ export function normalizedLoan(
   loan: LoanRecord,
   status: LoanStatus,
   now: Date,
-  options?: { pluginReaderCanRead?: boolean },
+  options?: { pluginReaderCanRead?: boolean; pluginReturnsEnabled?: boolean },
 ): BrowserLoan {
   const canRead = isPluginAuthoritativeLoan(loan)
     ? status === "active" && options?.pluginReaderCanRead === true
     : status === "active";
+  const canReturn = status === "active"
+    && (
+      isPluginAuthoritativeLoan(loan)
+        ? options?.pluginReturnsEnabled === true
+        : true
+    );
   return {
     loan_id: loan.id,
     ebook_id: loan.ebookId,
@@ -165,6 +173,7 @@ export function normalizedLoan(
     returned_at: loan.returnedAt?.toISOString() ?? null,
     status,
     can_read: canRead,
+    can_return: canReturn,
     remaining_seconds: canRead ? Math.max(0, Math.ceil((loan.expiresAt.getTime() - now.getTime()) / 1000)) : 0,
     reader_issue_id: loan.id,
     reading_progress: loan.readingProgress && typeof loan.readingProgress.locationType === "string" && typeof loan.readingProgress.locationValue === "string" ? {
@@ -182,6 +191,8 @@ export async function listPatronLoans(input: {
   repository?: LoanRepository;
   /** When true, KOHA_PLUGIN can_read may become true only via verifyPluginEntitlement. */
   pluginReaderEnabled?: boolean;
+  /** When true, KOHA_PLUGIN can_return may become true for active shadows. */
+  pluginReturnsEnabled?: boolean;
   /**
    * Freshness boundary when loans sync is disabled: each plugin shadow may be
    * checked with a dedicated authoritative verification callback.
@@ -192,8 +203,7 @@ export async function listPatronLoans(input: {
   const repository = input.repository ?? loanRepository;
   const patronId = patronNumber(input.patronId);
   const now = input.now ?? new Date();
-  const rows = await repository.listPatronIssues(patronId);
-  return Promise.all(rows.map(async row => {
+  return Promise.all((await repository.listPatronIssues(patronId)).map(async row => {
     const loan = await reconcileExpiry(row, now, repository);
     let mappingValid = true;
     if (effectiveLoanStatus(loan, now) === "active" && !isPluginAuthoritativeLoan(loan)) {
@@ -206,7 +216,10 @@ export async function listPatronLoans(input: {
       if (input.pluginReaderEnabled && status === "active" && input.verifyPluginEntitlement) {
         pluginReaderCanRead = await input.verifyPluginEntitlement(loan);
       }
-      return normalizedLoan(loan, status, now, { pluginReaderCanRead });
+      return normalizedLoan(loan, status, now, {
+        pluginReaderCanRead,
+        pluginReturnsEnabled: input.pluginReturnsEnabled === true,
+      });
     }
     return normalizedLoan(loan, status, now);
   }));
@@ -290,20 +303,40 @@ export async function authorizeLoanAccess(input: {
   return { allowed: true as const, reason: "ACTIVE" as const, loan };
 }
 
-export async function returnLoan(input: { loanId: string; patronId?: string | number; allowLibrarian?: boolean; now?: Date; repository?: LoanRepository }) {
+export async function returnLoan(input: {
+  loanId: string;
+  patronId?: string | number;
+  allowLibrarian?: boolean;
+  now?: Date;
+  repository?: LoanRepository;
+  /** When false/absent, KOHA_PLUGIN returns remain denied (Phase 4B flag). */
+  pluginReturnsEnabled?: boolean;
+  /**
+   * Authoritative plugin return. Invoked only for KOHA_PLUGIN when returns are enabled.
+   * Must use trusted session patron + server-side plugin IDs (never browser-supplied).
+   */
+  authoritativeReturn?: (args: {
+    loanId: string;
+    patronId: number;
+  }) => Promise<{ loan: LoanRecord; normalized: BrowserLoan }>;
+}) {
   const repository = input.repository ?? loanRepository;
   const now = input.now ?? new Date();
   const found = await repository.findIssue(input.loanId);
   if (!found) throw new LoanAccessError("ISSUE_NOT_FOUND", 404, "Loan not found.", "MISSING_LOAN");
   if (!input.allowLibrarian && found.kohaPatronId !== patronNumber(input.patronId!)) throw new LoanAccessError("ISSUE_NOT_OWNED", 403, "You do not have access to this loan.", "WRONG_PATRON");
   if (isPluginAuthoritativeLoan(found)) {
-    console.warn("LOAN_ACCESS_DENIED", { reason: PUBLIC_PLUGIN_ACCESS_DENIAL.reason, loanId: found.id });
-    throw new LoanAccessError(
-      PUBLIC_PLUGIN_ACCESS_DENIAL.code,
-      PUBLIC_PLUGIN_ACCESS_DENIAL.status,
-      PUBLIC_PLUGIN_ACCESS_DENIAL.message,
-      PUBLIC_PLUGIN_ACCESS_DENIAL.reason
-    );
+    if (!input.pluginReturnsEnabled || !input.authoritativeReturn) {
+      console.warn("LOAN_ACCESS_DENIED", { reason: PUBLIC_PLUGIN_ACCESS_DENIAL.reason, loanId: found.id });
+      throw new LoanAccessError(
+        PUBLIC_PLUGIN_ACCESS_DENIAL.code,
+        PUBLIC_PLUGIN_ACCESS_DENIAL.status,
+        PUBLIC_PLUGIN_ACCESS_DENIAL.message,
+        PUBLIC_PLUGIN_ACCESS_DENIAL.reason
+      );
+    }
+    const patronId = patronNumber(input.patronId!);
+    return input.authoritativeReturn({ loanId: found.id, patronId });
   }
   console.info("LOAN_RETURN_ATTEMPT", { loanId: found.id });
   const reconciled = await reconcileExpiry(found, now, repository);
