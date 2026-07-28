@@ -114,6 +114,7 @@ export default function App() {
   const [myLoansLoading,setMyLoansLoading]=useState(false);
   const [myLoansError,setMyLoansError]=useState("");
   const [returningLoanId,setReturningLoanId]=useState<string|null>(null);
+  const [renewingLoanId,setRenewingLoanId]=useState<string|null>(null);
   const [openingLoanId,setOpeningLoanId]=useState<string|null>(null);
   const intendedDestination = useRef<string>(safeInternalDestination(readOpacDestination().destination));
 
@@ -340,6 +341,8 @@ export default function App() {
   const handleAdminSessionExpired=useCallback(()=>{setAdminAuthenticated(false);setAdminLoginError("Your librarian session has expired. Please sign in again.");},[]);
 
   const returnMyEbook=async(loan:MyEbookLoan)=>{if(returningLoanId||!window.confirm("Return this eBook? You will lose access immediately after it is returned."))return;setReturningLoanId(loan.loan_id);try{const response=await portalApi.returnLoan(loan.loan_id);setMyLoans(current=>current.map(item=>item.loan_id===response.loan.loan_id?response.loan:item));if(activeReaderIssue?.issue_id===loan.reader_issue_id){setReaderToken("");setActiveReaderEbook(null);setActiveReaderIssue(null);}if(patronActiveLoan?.issue_id===loan.loan_id)setPatronActiveLoan({...patronActiveLoan,status:"RETURNED"});triggerNotification("eBook returned. Reader access has ended.");}catch(error){if(error instanceof ApiError&&error.status===401){const session=await portalApi.session().catch(()=>undefined);if(patronSessionIsInvalid(session)){setCurrentPatron(null);setActiveTab("catalog");setLoginError("Your session has expired. Please sign in again.");return;}triggerNotification("The return could not be completed because your session could not be verified. Please try again.","error");return;}triggerNotification(safeMessage(error,"The eBook could not be returned."),"error");}finally{setReturningLoanId(null);}};
+
+  const renewMyEbook=async(loan:MyEbookLoan)=>{if(renewingLoanId||returningLoanId||!loan.can_renew||!window.confirm("Renew this eBook under the library's digital-loan policy?"))return;setRenewingLoanId(loan.loan_id);try{const response=await portalApi.renewLoan(loan.loan_id);setMyLoans(current=>current.map(item=>item.loan_id===response.loan.loan_id?response.loan:item));triggerNotification(`eBook renewed. New due date: ${new Date(response.loan.due_at).toLocaleString()}.`);}catch(error){if(error instanceof ApiError&&error.status===401){const session=await portalApi.session().catch(()=>undefined);if(patronSessionIsInvalid(session)){setCurrentPatron(null);setActiveTab("catalog");setLoginError("Your session has expired. Please sign in again.");return;}}triggerNotification(safeMessage(error,"The eBook could not be renewed. Refresh your loans and try again."),"error");}finally{setRenewingLoanId(null);}};
 
   const openMyEbook=async(loan:MyEbookLoan)=>{if(!currentPatron||!loan.can_read||loan.status!=="active"||openingLoanId)return;setOpeningLoanId(loan.loan_id);setReaderError("");try{const data=await portalApi.createReaderSession(loan.reader_issue_id,loan.ebook_id);const token=data.readerToken||data.token;if(!token||data.issueId!==loan.reader_issue_id)throw new ApiError(502,"READER_SESSION_RESPONSE_INVALID","The portal returned an invalid reader session.");const ebook:Ebook={ebook_id:loan.ebook_id,koha_biblio_id:loan.biblio_id,title:loan.title,author:loan.author,year:0,isbn:"N/A",pages:1,file_ref:"protected",file_type:"PDF",fileAvailable:true,download_allowed:false,access_policy:{issue_duration_days:0,allowed_departments:["All"]}};const issue:EbookIssue={issue_id:loan.reader_issue_id,koha_patron_id:currentPatron.kohaPatronId,patron_name:`${currentPatron.firstname} ${currentPatron.surname}`.trim(),ebook_id:loan.ebook_id,ebook_title:loan.title,ebook_author:loan.author,issued_at:loan.issued_at,expires_at:loan.due_at,status:"ACTIVE"};setReaderToken(token);setActiveReaderEbook(ebook);setActiveReaderIssue(issue);setReaderReturnTab("loans");const progress=await portalApi.progress(loan.reader_issue_id).catch(()=>null);setReaderCurrentPage(Math.max(1,Number(progress?.locationValue)||1));setActiveTab("reader");}catch(error){setReaderError(readerSessionMessage(error));triggerNotification(readerSessionMessage(error),"error");await fetchMyLoans();if(error instanceof ApiError&&error.status===401){setCurrentPatron(null);setActiveTab("catalog");}}finally{setOpeningLoanId(null);}};
 
@@ -1001,10 +1004,12 @@ export default function App() {
               loading={myLoansLoading}
               error={myLoansError}
               returningLoanId={returningLoanId}
+              renewingLoanId={renewingLoanId}
               openingLoanId={openingLoanId}
               onRetry={()=>void fetchMyLoans()}
               onRead={loan=>void openMyEbook(loan)}
               onReturn={loan=>void returnMyEbook(loan)}
+              onRenew={loan=>void renewMyEbook(loan)}
             />
           ) : (
             /* STUDENT CATALOG VIEW */

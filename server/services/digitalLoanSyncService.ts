@@ -48,7 +48,8 @@ type PreparedShadow = {
 };
 
 type SyncDependencies = {
-  client: Pick<KohaDigitalCirculationClient, "listPatronDigitalLoans">;
+  client: Pick<KohaDigitalCirculationClient, "listPatronDigitalLoans">
+    & Partial<Pick<KohaDigitalCirculationClient, "getLifecycleCapabilities">>;
   randomUUID?: () => string;
   now?: Date;
   db?: typeof prisma;
@@ -56,6 +57,7 @@ type SyncDependencies = {
   pluginReaderEnabled?: boolean;
   /** When true, can_return may become true for ACTIVE authoritative loans. */
   pluginReturnsEnabled?: boolean;
+  pluginRenewalsEnabled?: boolean;
   validateMapping?: MappingValidator;
 };
 
@@ -135,10 +137,14 @@ function toBrowserLoan(
   now: Date,
   pluginReaderCanRead = false,
   pluginReturnsEnabled = false,
+  renewal?: { enabled: boolean; maximumRenewals: number },
 ): BrowserLoan {
   return normalizedLoan(issue, effectiveLoanStatus(issue, now, true), now, {
     pluginReaderCanRead,
     pluginReturnsEnabled,
+    pluginRenewalsEnabled: renewal?.enabled === true,
+    pluginRenewalCapabilityEnabled: renewal?.enabled === true,
+    maximumRenewals: renewal?.maximumRenewals,
   });
 }
 
@@ -347,6 +353,18 @@ export async function syncAuthoritativeLoansForPatron(
   const createId = dependencies.randomUUID ?? randomUUID;
   const now = dependencies.now ?? new Date();
   const db = dependencies.db ?? prisma;
+  let renewalCapability: { enabled: boolean; maximumRenewals: number } | undefined;
+  if (dependencies.pluginRenewalsEnabled && dependencies.client.getLifecycleCapabilities) {
+    try {
+      const capability = await dependencies.client.getLifecycleCapabilities();
+      renewalCapability = {
+        enabled: capability.renewalsEnabled,
+        maximumRenewals: capability.maximumRenewals,
+      };
+    } catch {
+      console.warn("KOHA_LOAN_SYNC_DIAGNOSTIC", { category: "lifecycle_capability_unavailable" });
+    }
+  }
 
   const upstreamLoans = await fetchAllAuthoritativeLoans(dependencies.client, patronId, createId);
   const prepared = await resolveMappings(db, patronId, upstreamLoans);
@@ -402,6 +420,19 @@ export async function syncAuthoritativeLoansForPatron(
           }
         }
         await linkRequestToShadow(tx, item.request, shadowId, item.upstream);
+        if (item.upstream.status === "RETURNED"
+          || item.upstream.status === "REVOKED"
+          || item.upstream.status === "EXPIRED") {
+          const readerSessions = (tx as typeof tx & {
+            readerSession?: { updateMany: typeof tx.readerSession.updateMany };
+          }).readerSession;
+          if (readerSessions) {
+            await readerSessions.updateMany({
+              where: { issueId: shadowId, revokedAt: null },
+              data: { revokedAt: now },
+            });
+          }
+        }
       }
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   } catch (error: any) {
@@ -440,6 +471,50 @@ export async function syncAuthoritativeLoansForPatron(
       now,
       pluginReaderCanRead,
       dependencies.pluginReturnsEnabled === true,
+      renewalCapability,
     );
   }));
+}
+
+/** Synchronize only exact, monotonic KOHA_PLUGIN terminal shadows returned by maintenance. */
+export async function synchronizeCanonicalExpiredLoans(
+  loans: KohaDigitalLoan[],
+  db: typeof prisma = prisma,
+) {
+  let synchronized = 0;
+  await db.$transaction(async tx => {
+    for (const upstream of loans) {
+      if (upstream.status !== "EXPIRED" || !upstream.expired_at) {
+        throw new LoanSyncError("LOAN_MAPPING_INVALID", 409, "The loan mapping is invalid.", "koha_loan_response_invalid");
+      }
+      const shadow = await tx.ebookIssue.findUnique({
+        where: { pluginLoanId: upstream.loan_id },
+        include: { ebook: true },
+      });
+      if (!shadow
+        || shadow.authority !== IssueAuthority.KOHA_PLUGIN
+        || shadow.pluginRequestId !== upstream.request_id
+        || shadow.kohaPatronId !== upstream.patron_id
+        || shadow.ebook.kohaBiblioId !== upstream.biblio_id
+        || (shadow.rowVersion ?? 0) > upstream.row_version) {
+        throw new LoanSyncError("LOAN_MAPPING_INVALID", 409, "The loan mapping is invalid.", "local_shadow_conflict");
+      }
+      await tx.ebookIssue.update({
+        where: { id: shadow.id },
+        data: {
+          status: IssueStatus.EXPIRED,
+          expiresAt: parseTimestamp(upstream.due_at),
+          expiredAt: parseTimestamp(upstream.expired_at),
+          renewalCount: upstream.renewal_count,
+          rowVersion: upstream.row_version,
+        },
+      });
+      await tx.readerSession.updateMany({
+        where: { issueId: shadow.id, revokedAt: null },
+        data: { revokedAt: parseTimestamp(upstream.expired_at) },
+      });
+      synchronized += 1;
+    }
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  return synchronized;
 }

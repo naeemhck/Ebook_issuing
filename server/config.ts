@@ -44,6 +44,9 @@ const schema = z.object({
   ,DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED: booleanValue.default("false")
   ,DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED: booleanValue.default("false")
   ,DIGITAL_CIRCULATION_PLUGIN_RETURNS_ENABLED: booleanValue.default("false")
+  ,DIGITAL_CIRCULATION_PLUGIN_RENEWALS_ENABLED: booleanValue.default("false")
+  ,DIGITAL_CIRCULATION_PLUGIN_EXPIRY_ENABLED: booleanValue.default("false")
+  ,DIGITAL_CIRCULATION_PLUGIN_EXPIRY_INTERVAL_MS: z.coerce.number().int().min(1000).max(86400000).default(300000)
   ,KOHA_DIGITAL_CIRCULATION_REQUEST_PATH: kohaRelativePath.default("/contrib/jzl-digital-circulation/requests")
   ,KOHA_DIGITAL_CIRCULATION_PATRON_LOANS_PATH: kohaRelativePath
     .refine(value => value.includes("{patronId}"), "must include {patronId}")
@@ -51,6 +54,11 @@ const schema = z.object({
   ,KOHA_DIGITAL_CIRCULATION_LOAN_RETURN_PATH: kohaRelativePath
     .refine(value => value.includes("{loanId}"), "must include {loanId}")
     .default("/contrib/jzl-digital-circulation/loans/{loanId}/return")
+  ,KOHA_DIGITAL_CIRCULATION_LOAN_RENEW_PATH: kohaRelativePath
+    .refine(value => value.includes("{loanId}"), "must include {loanId}")
+    .default("/contrib/jzl-digital-circulation/loans/{loanId}/renew")
+  ,KOHA_DIGITAL_CIRCULATION_EXPIRY_PATH: kohaRelativePath
+    .default("/contrib/jzl-digital-circulation/maintenance/expire-loans")
   ,KOHA_FILE_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(30000)
   ,KOHA_ALLOWED_UPLOAD_CATEGORY: z.string().min(1).default("EBOOK_PDF")
   ,KOHA_OAUTH_REFRESH_SKEW_SECONDS: z.coerce.number().int().min(0).default(60)
@@ -77,9 +85,14 @@ export type AppConfig = {
   digitalCirculationPluginLoansEnabled: boolean;
   digitalCirculationPluginReaderEnabled: boolean;
   digitalCirculationPluginReturnsEnabled: boolean;
+  digitalCirculationPluginRenewalsEnabled?: boolean;
+  digitalCirculationPluginExpiryEnabled?: boolean;
+  digitalCirculationPluginExpiryIntervalMs?: number;
   kohaDigitalCirculationRequestPath: string;
   kohaDigitalCirculationPatronLoansPath: string;
   kohaDigitalCirculationLoanReturnPath: string;
+  kohaDigitalCirculationLoanRenewPath?: string;
+  kohaDigitalCirculationExpiryPath?: string;
   kohaFileRequestTimeoutMs: number; kohaAllowedUploadCategory: string; kohaOauthRefreshSkewSeconds: number;
 };
 
@@ -111,9 +124,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     digitalCirculationPluginLoansEnabled: value.DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED,
     digitalCirculationPluginReaderEnabled: value.DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED,
     digitalCirculationPluginReturnsEnabled: value.DIGITAL_CIRCULATION_PLUGIN_RETURNS_ENABLED,
+    digitalCirculationPluginRenewalsEnabled: value.DIGITAL_CIRCULATION_PLUGIN_RENEWALS_ENABLED,
+    digitalCirculationPluginExpiryEnabled: value.DIGITAL_CIRCULATION_PLUGIN_EXPIRY_ENABLED,
+    digitalCirculationPluginExpiryIntervalMs: value.DIGITAL_CIRCULATION_PLUGIN_EXPIRY_INTERVAL_MS,
     kohaDigitalCirculationRequestPath: value.KOHA_DIGITAL_CIRCULATION_REQUEST_PATH,
     kohaDigitalCirculationPatronLoansPath: value.KOHA_DIGITAL_CIRCULATION_PATRON_LOANS_PATH,
     kohaDigitalCirculationLoanReturnPath: value.KOHA_DIGITAL_CIRCULATION_LOAN_RETURN_PATH,
+    kohaDigitalCirculationLoanRenewPath: value.KOHA_DIGITAL_CIRCULATION_LOAN_RENEW_PATH,
+    kohaDigitalCirculationExpiryPath: value.KOHA_DIGITAL_CIRCULATION_EXPIRY_PATH,
     kohaFileRequestTimeoutMs: value.KOHA_FILE_REQUEST_TIMEOUT_MS, kohaAllowedUploadCategory: value.KOHA_ALLOWED_UPLOAD_CATEGORY,
     kohaOauthRefreshSkewSeconds: value.KOHA_OAUTH_REFRESH_SKEW_SECONDS
   };
@@ -126,5 +144,8 @@ export function digitalCirculationFeatureFlagDiagnostics(config: AppConfig) {
     loansEnabled: config.digitalCirculationPluginLoansEnabled,
     readerEnabled: config.digitalCirculationPluginReaderEnabled,
     returnsEnabled: config.digitalCirculationPluginReturnsEnabled,
+    renewalsEnabled: config.digitalCirculationPluginRenewalsEnabled === true,
+    expiryEnabled: config.digitalCirculationPluginExpiryEnabled === true,
+    expiryIntervalMs: config.digitalCirculationPluginExpiryIntervalMs ?? 300000,
   };
 }

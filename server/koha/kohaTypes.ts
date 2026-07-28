@@ -221,3 +221,37 @@ export type KohaDigitalLoanReturnResult =
       message: string;
       retryable: boolean;
     };
+
+export type KohaDigitalLoanRenewCommand = KohaDigitalLoanReturnCommand;
+export type KohaDigitalLoanRenewResponse = KohaDigitalLoanReturnResponse;
+export type KohaDigitalLoanRenewErrorCode =
+  | "INVALID_INPUT"
+  | "AUTHENTICATION_REQUIRED"
+  | "SERVICE_ACCOUNT_NOT_AUTHORIZED"
+  | "LOAN_NOT_FOUND"
+  | "LOAN_CORRELATION_MISMATCH"
+  | "VERSION_CONFLICT"
+  | "RENEWALS_DISABLED"
+  | "LOAN_NOT_RENEWABLE"
+  | "MAXIMUM_RENEWALS_REACHED"
+  | "LOAN_PAST_DUE"
+  | "DIGITAL_CIRCULATION_UNAVAILABLE"
+  | "INTERNAL_ERROR"
+  | "INVALID_UPSTREAM_RESPONSE"
+  | "NETWORK_ERROR";
+
+export type KohaDigitalLoanRenewResult =
+  | { ok: true; httpStatus: 200; response: KohaDigitalLoanRenewResponse }
+  | { ok: false; httpStatus: number | null; code: KohaDigitalLoanRenewErrorCode; message: string; retryable: boolean };
+
+export interface KohaDigitalLoanExpiryResponse {
+  scanned_count: number;
+  expired_count: number;
+  skipped_count: number;
+  loans: KohaDigitalLoan[];
+  correlation_id: string;
+}
+
+export type KohaDigitalLoanExpiryResult =
+  | { ok: true; httpStatus: 200; response: KohaDigitalLoanExpiryResponse }
+  | { ok: false; httpStatus: number | null; code: string; message: string; retryable: boolean };

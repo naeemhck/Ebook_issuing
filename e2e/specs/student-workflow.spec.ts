@@ -36,6 +36,18 @@ test("handles an empty account as a normal My Loans state", async ({ page }) => 
   await expect(page.getByText("You have no eBook loan history yet.", { exact: false })).toBeVisible();
 });
 
+test("keeps renewal unavailable when disabled without ending the patron session", async ({ page }) => {
+  await login(page);
+  await page.getByRole("button", { name: "My eBooks", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Renew eBook" })).toHaveCount(0);
+  const renewal = await page.request.post(`/api/loans/${ids.progressLoan}/renew`);
+  expect(renewal.status()).toBe(409);
+  expect((await renewal.json()).error).toMatchObject({ code: "RENEWALS_DISABLED" });
+  const session = await page.request.get("/api/auth/me");
+  expect(session.ok()).toBeTruthy();
+  expect((await session.json()).authenticated).toBe(true);
+});
+
 test("returns a loan in the UI and revokes an already issued reader token", async ({ page }) => {
   await login(page);
   const tokenResponse = await page.request.post("/api/secure/request-token", { data: { issue_id: ids.progressLoan, ebook_id: ids.progressEbook } });

@@ -107,7 +107,7 @@ export interface CatalogSearchResponse {
   results: CatalogSearchResult[];
 }
 
-export type LoanStatus = "active" | "expired" | "returned" | "invalid";
+export type LoanStatus = "active" | "expired" | "returned" | "revoked" | "invalid";
 
 export interface MyEbookLoan {
   loan_id: string;
@@ -122,6 +122,9 @@ export interface MyEbookLoan {
   status: LoanStatus;
   can_read: boolean;
   can_return: boolean;
+  can_renew?: boolean;
+  renewal_count?: number;
+  remaining_renewals?: number | null;
   remaining_seconds: number;
   reader_issue_id: string;
   reading_progress?: {

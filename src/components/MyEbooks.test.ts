@@ -73,7 +73,7 @@ describe("My eBooks presentation", () => {
   });
 
   it("treats an empty loan list as a normal grouped state", () => {
-    expect(groupLoans([])).toEqual({ active: [], expired: [], returned: [], invalid: [] });
+    expect(groupLoans([])).toEqual({ active: [], expired: [], returned: [], revoked: [], invalid: [] });
   });
 
   it("never relies on plugin identity fields in the DTO", () => {

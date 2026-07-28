@@ -131,6 +131,7 @@ export const portalApi={
   returnIssue:(issueId:string)=>requestJson<{success:true;issue:EbookIssue}>(`/api/issues/${encodeURIComponent(issueId)}/return`,{method:"POST"}),
   myLoans:(signal?:AbortSignal)=>requestJson<{loans:MyEbookLoan[]}>("/api/loans/my",{signal}),
   returnLoan:(loanId:string)=>requestJson<{success:true;loan:MyEbookLoan}>(`/api/loans/${encodeURIComponent(loanId)}/return`,{method:"POST"}),
+  renewLoan:(loanId:string)=>requestJson<{success:true;loan:MyEbookLoan}>(`/api/loans/${encodeURIComponent(loanId)}/renew`,{method:"POST"}),
   createReaderSession:(issueId:string,ebookId:string)=>requestJson<ReaderSession>("/api/secure/request-token",{method:"POST",body:JSON.stringify({issue_id:issueId,ebook_id:ebookId})}),
   progress:(issueId:string,signal?:AbortSignal)=>requestJson<Progress>(`/api/issues/${encodeURIComponent(issueId)}/progress`,{signal}),
   saveProgress:(issueId:string,page:number,seconds:number)=>requestJson<{success:true}>("/api/reading-history",{method:"POST",body:JSON.stringify({issue_id:issueId,last_page:page,time_spent_seconds:seconds})}),

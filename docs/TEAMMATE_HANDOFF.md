@@ -493,3 +493,11 @@ Renewal, staff revocation, and automatic expiry synchronization remain out of sc
 - `docs/PHASE3B_PORTAL_LOAN_SYNC_FOUNDATION.md`
 - `docs/KOHA_BACKED_REQUEST_ORCHESTRATION.md`
 - Plugin handoff: https://github.com/naeemhck/Koha_Digital_Circulation_Plugin (branch `feature/phase2c-loan-issuance-foundation`)
+# Phase 5 lifecycle worktree
+
+The uncommitted `feature/phase5-authoritative-loan-lifecycle` worktree adds
+disabled-by-default authoritative renewal and expiry orchestration plus
+revocation/expiry reconciliation. Read
+`PHASE5_AUTHORITATIVE_LOAN_LIFECYCLE.md` before review. It must not be enabled,
+deployed, committed, or merged until a separately authorized checkpoint and
+all validation gates pass.

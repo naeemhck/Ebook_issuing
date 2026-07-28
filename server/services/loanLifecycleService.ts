@@ -1,7 +1,7 @@
 import { AccessEventType, AccessResult, EbookStatus, IssueAuthority, IssueStatus } from "@prisma/client";
 import { prisma } from "../db/prisma.js";
 
-export type LoanStatus = "active" | "expired" | "returned" | "invalid";
+export type LoanStatus = "active" | "expired" | "returned" | "revoked" | "invalid";
 export type LoanAccessReason =
   | "ACTIVE"
   | "RETURNED"
@@ -64,6 +64,10 @@ export type BrowserLoan = {
   can_read: boolean;
   /** Server-computed: LOCAL active loans, or KOHA_PLUGIN active when returns flag is enabled. */
   can_return: boolean;
+  /** Safe server-computed lifecycle capability; contains no plugin identity. */
+  can_renew: boolean;
+  renewal_count: number;
+  remaining_renewals: number | null;
   remaining_seconds: number;
   reader_issue_id: string;
   reading_progress: {
@@ -134,7 +138,8 @@ export function effectiveLoanStatus(loan: LoanRecord, now: Date, mappingValid = 
   if (loan.status === IssueStatus.RETURNED || loan.returnedAt) return "returned";
   if (loan.status === IssueStatus.EXPIRED || loan.expiredAt || loan.expiresAt.getTime() <= now.getTime()) return "expired";
   if (loan.status === IssueStatus.RENEWAL_PENDING) return "invalid";
-  if (loan.status === IssueStatus.REVOKED || loan.revokedAt || loan.ebook.status !== EbookStatus.ACTIVE || !mappingValid) return "invalid";
+  if (loan.status === IssueStatus.REVOKED || loan.revokedAt) return "revoked";
+  if (loan.ebook.status !== EbookStatus.ACTIVE || !mappingValid) return "invalid";
   return "active";
 }
 
@@ -150,7 +155,13 @@ export function normalizedLoan(
   loan: LoanRecord,
   status: LoanStatus,
   now: Date,
-  options?: { pluginReaderCanRead?: boolean; pluginReturnsEnabled?: boolean },
+  options?: {
+    pluginReaderCanRead?: boolean;
+    pluginReturnsEnabled?: boolean;
+    pluginRenewalsEnabled?: boolean;
+    pluginRenewalCapabilityEnabled?: boolean;
+    maximumRenewals?: number;
+  },
 ): BrowserLoan {
   const canRead = isPluginAuthoritativeLoan(loan)
     ? status === "active" && options?.pluginReaderCanRead === true
@@ -161,6 +172,16 @@ export function normalizedLoan(
         ? options?.pluginReturnsEnabled === true
         : true
     );
+  const renewalCount = loan.renewalCount ?? 0;
+  const maximumRenewals = options?.maximumRenewals;
+  const canRenew = isPluginAuthoritativeLoan(loan)
+    && status === "active"
+    && loan.expiresAt.getTime() > now.getTime()
+    && options?.pluginRenewalsEnabled === true
+    && options?.pluginRenewalCapabilityEnabled === true
+    && Number.isSafeInteger(maximumRenewals)
+    && maximumRenewals! >= 0
+    && renewalCount < maximumRenewals!;
   return {
     loan_id: loan.id,
     ebook_id: loan.ebookId,
@@ -174,6 +195,11 @@ export function normalizedLoan(
     status,
     can_read: canRead,
     can_return: canReturn,
+    can_renew: canRenew,
+    renewal_count: renewalCount,
+    remaining_renewals: Number.isSafeInteger(maximumRenewals)
+      ? Math.max(0, maximumRenewals! - renewalCount)
+      : null,
     remaining_seconds: canRead ? Math.max(0, Math.ceil((loan.expiresAt.getTime() - now.getTime()) / 1000)) : 0,
     reader_issue_id: loan.id,
     reading_progress: loan.readingProgress && typeof loan.readingProgress.locationType === "string" && typeof loan.readingProgress.locationValue === "string" ? {
@@ -193,6 +219,9 @@ export async function listPatronLoans(input: {
   pluginReaderEnabled?: boolean;
   /** When true, KOHA_PLUGIN can_return may become true for active shadows. */
   pluginReturnsEnabled?: boolean;
+  pluginRenewalsEnabled?: boolean;
+  pluginRenewalCapabilityEnabled?: boolean;
+  maximumRenewals?: number;
   /**
    * Freshness boundary when loans sync is disabled: each plugin shadow may be
    * checked with a dedicated authoritative verification callback.
@@ -219,6 +248,9 @@ export async function listPatronLoans(input: {
       return normalizedLoan(loan, status, now, {
         pluginReaderCanRead,
         pluginReturnsEnabled: input.pluginReturnsEnabled === true,
+        pluginRenewalsEnabled: input.pluginRenewalsEnabled === true,
+        pluginRenewalCapabilityEnabled: input.pluginRenewalCapabilityEnabled === true,
+        maximumRenewals: input.maximumRenewals,
       });
     }
     return normalizedLoan(loan, status, now);

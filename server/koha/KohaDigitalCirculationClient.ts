@@ -14,6 +14,9 @@ import type {
   KohaDigitalLoanReturnErrorCode,
   KohaDigitalLoanReturnResponse,
   KohaDigitalLoanReturnResult,
+  KohaDigitalLoanRenewCommand,
+  KohaDigitalLoanRenewResult,
+  KohaDigitalLoanExpiryResult,
   KohaDigitalRequestCommand,
   KohaDigitalRequestErrorCode,
   KohaDigitalRequestResponse,
@@ -297,6 +300,53 @@ export class KohaDigitalCirculationClient {
       expectedRowVersion: parsed.data.expectedRowVersion!,
       correlationId: parsed.data.correlationId!,
     }, 0);
+  }
+
+  async renewLoan(command: KohaDigitalLoanRenewCommand): Promise<KohaDigitalLoanRenewResult> {
+    const parsed = loanReturnCommandSchema.safeParse(command);
+    if (!parsed.success) {
+      return { ok: false, httpStatus: null, code: "INVALID_INPUT", message: "The digital loan renewal command is invalid.", retryable: false };
+    }
+    return this.sendLoanRenew(command, 0);
+  }
+
+  async expireDigitalLoans(correlationId: string): Promise<KohaDigitalLoanExpiryResult> {
+    if (!uuid.safeParse(correlationId).success) {
+      return { ok: false, httpStatus: null, code: "INVALID_INPUT", message: "The expiry command is invalid.", retryable: false };
+    }
+    return this.sendExpiry(correlationId, 0);
+  }
+
+  async getLifecycleCapabilities(): Promise<{
+    renewalsEnabled: boolean;
+    automaticExpiryEnabled: boolean;
+    renewalDays: number;
+    maximumRenewals: number;
+    expiryBatchSize: number;
+  }> {
+    const token = await this.client.getServiceAccessToken();
+    const response = await fetch(`${this.config.kohaApiUrl}/contrib/jzl-digital-circulation/version`, {
+      headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(this.config.kohaFileRequestTimeoutMs),
+    });
+    const raw = await this.parseJson(response);
+    const parsed = z.object({
+      lifecycle: z.object({
+        renewals_enabled: z.boolean(),
+        automatic_expiry_enabled: z.boolean(),
+        renewal_days: z.number().int().min(1).max(365),
+        maximum_renewals: z.number().int().min(0).max(100),
+        expiry_batch_size: z.number().int().min(1).max(500),
+      }),
+    }).passthrough().safeParse(raw);
+    if (!response.ok || !parsed.success) throw new Error("LIFECYCLE_CAPABILITIES_UNAVAILABLE");
+    return {
+      renewalsEnabled: parsed.data.lifecycle.renewals_enabled,
+      automaticExpiryEnabled: parsed.data.lifecycle.automatic_expiry_enabled,
+      renewalDays: parsed.data.lifecycle.renewal_days,
+      maximumRenewals: parsed.data.lifecycle.maximum_renewals,
+      expiryBatchSize: parsed.data.lifecycle.expiry_batch_size,
+    };
   }
 
   private async send(
@@ -688,6 +738,124 @@ export class KohaDigitalCirculationClient {
       code: "INVALID_UPSTREAM_RESPONSE",
       message: "Koha returned an invalid digital circulation loan return response.",
       retryable: false,
+    };
+  }
+
+  private async sendLoanRenew(
+    command: KohaDigitalLoanRenewCommand,
+    retryCount: 0 | 1,
+  ): Promise<KohaDigitalLoanRenewResult> {
+    const template = this.config.kohaDigitalCirculationLoanRenewPath
+      ?? "/contrib/jzl-digital-circulation/loans/{loanId}/renew";
+    const path = template.replace("{loanId}", encodeURIComponent(String(command.loanId)));
+    let response: Response;
+    try {
+      const token = await this.client.getServiceAccessToken();
+      response = await fetch(`${this.config.kohaApiUrl}${path}`, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          "X-Correlation-ID": command.correlationId,
+        },
+        body: JSON.stringify({
+          patron_id: command.patronId,
+          portal_request_id: command.portalRequestId,
+          expected_row_version: command.expectedRowVersion,
+        }),
+        signal: AbortSignal.timeout(this.config.kohaFileRequestTimeoutMs),
+      });
+    } catch {
+      return { ok: false, httpStatus: null, code: "NETWORK_ERROR", message: "Digital circulation is temporarily unavailable.", retryable: true };
+    }
+    if (response.status === 401 && retryCount === 0) {
+      this.client.clearServiceAccessToken();
+      return this.sendLoanRenew(command, 1);
+    }
+    const raw = await this.parseJson(response);
+    if (response.status === 200) {
+      const parsed = loanReturnResponseSchema.safeParse(raw);
+      if (!parsed.success
+        || parsed.data.loan.loan_id !== command.loanId
+        || parsed.data.loan.patron_id !== command.patronId
+        || parsed.data.loan.portal_request_id !== command.portalRequestId
+        || parsed.data.loan.status !== "ACTIVE"
+        || parsed.data.correlation_id !== command.correlationId) {
+        return { ok: false, httpStatus: 200, code: "INVALID_UPSTREAM_RESPONSE", message: "Koha returned an invalid renewal response.", retryable: false };
+      }
+      return { ok: true, httpStatus: 200, response: parsed.data as KohaDigitalLoanReturnResponse };
+    }
+    const envelope = errorEnvelopeSchema.safeParse(raw);
+    const code = response.status === 401
+      ? "AUTHENTICATION_REQUIRED"
+      : envelope.success ? envelope.data.error.code : "INVALID_UPSTREAM_RESPONSE";
+    const allowed = new Set([
+      "AUTHENTICATION_REQUIRED", "SERVICE_ACCOUNT_NOT_AUTHORIZED", "LOAN_NOT_FOUND",
+      "LOAN_CORRELATION_MISMATCH", "VERSION_CONFLICT", "RENEWALS_DISABLED",
+      "LOAN_NOT_RENEWABLE", "MAXIMUM_RENEWALS_REACHED", "LOAN_PAST_DUE",
+      "DIGITAL_CIRCULATION_UNAVAILABLE", "INTERNAL_ERROR",
+    ]);
+    const safeCode = allowed.has(code) ? code : "INVALID_UPSTREAM_RESPONSE";
+    return {
+      ok: false,
+      httpStatus: response.status,
+      code: safeCode as import("./kohaTypes.js").KohaDigitalLoanRenewErrorCode,
+      message: safeCode === "INVALID_UPSTREAM_RESPONSE" ? "Koha returned an invalid renewal response." : "The digital loan could not be renewed.",
+      retryable: safeCode === "DIGITAL_CIRCULATION_UNAVAILABLE" || safeCode === "INTERNAL_ERROR",
+    };
+  }
+
+  private async sendExpiry(correlationId: string, retryCount: 0 | 1): Promise<KohaDigitalLoanExpiryResult> {
+    const path = this.config.kohaDigitalCirculationExpiryPath
+      ?? "/contrib/jzl-digital-circulation/maintenance/expire-loans";
+    let response: Response;
+    try {
+      const token = await this.client.getServiceAccessToken();
+      response = await fetch(`${this.config.kohaApiUrl}${path}`, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          "X-Correlation-ID": correlationId,
+        },
+        body: "{}",
+        signal: AbortSignal.timeout(this.config.kohaFileRequestTimeoutMs),
+      });
+    } catch {
+      return { ok: false, httpStatus: null, code: "NETWORK_ERROR", message: "Digital circulation is temporarily unavailable.", retryable: true };
+    }
+    if (response.status === 401 && retryCount === 0) {
+      this.client.clearServiceAccessToken();
+      return this.sendExpiry(correlationId, 1);
+    }
+    const raw = await this.parseJson(response);
+    const schema = z.object({
+      scanned_count: nonnegativeSafeInteger,
+      expired_count: nonnegativeSafeInteger,
+      skipped_count: nonnegativeSafeInteger,
+      loans: z.array(loanSchema),
+      correlation_id: uuid,
+    }).strict();
+    if (response.status === 200) {
+      const parsed = schema.safeParse(raw);
+      if (!parsed.success
+        || parsed.data.correlation_id !== correlationId
+        || parsed.data.expired_count !== parsed.data.loans.length
+        || parsed.data.loans.some(loan => loan.status !== "EXPIRED")) {
+        return { ok: false, httpStatus: 200, code: "INVALID_UPSTREAM_RESPONSE", message: "Koha returned an invalid expiry response.", retryable: false };
+      }
+      return { ok: true, httpStatus: 200, response: parsed.data as import("./kohaTypes.js").KohaDigitalLoanExpiryResponse };
+    }
+    const envelope = errorEnvelopeSchema.safeParse(raw);
+    const code = response.status === 401 ? "AUTHENTICATION_REQUIRED" : envelope.success ? envelope.data.error.code : "INVALID_UPSTREAM_RESPONSE";
+    return {
+      ok: false,
+      httpStatus: response.status,
+      code,
+      message: "The authoritative expiry sweep could not be completed.",
+      retryable: code === "DIGITAL_CIRCULATION_UNAVAILABLE" || code === "INTERNAL_ERROR",
     };
   }
 }

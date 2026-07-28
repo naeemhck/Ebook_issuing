@@ -16,6 +16,12 @@ describe("Digital Circulation client configuration",()=>{
   it("keeps plugin loans disabled when the flag is absent",()=>expect(loadConfig(base).digitalCirculationPluginLoansEnabled).toBe(false));
   it("keeps plugin reader entitlement disabled when the flag is absent",()=>expect(loadConfig(base).digitalCirculationPluginReaderEnabled).toBe(false));
   it("keeps plugin returns disabled when the flag is absent",()=>expect(loadConfig(base).digitalCirculationPluginReturnsEnabled).toBe(false));
+  it("keeps Phase 5 plugin features disabled with a five-minute expiry interval by default",()=>{
+    const config=loadConfig(base);
+    expect(config.digitalCirculationPluginRenewalsEnabled).toBe(false);
+    expect(config.digitalCirculationPluginExpiryEnabled).toBe(false);
+    expect(config.digitalCirculationPluginExpiryIntervalMs).toBe(300000);
+  });
   it("parses explicit true and false values",()=>{
     expect(loadConfig({...base,DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED:"true"}).digitalCirculationPluginRequestsEnabled).toBe(true);
     expect(loadConfig({...base,DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED:"false"}).digitalCirculationPluginRequestsEnabled).toBe(false);
@@ -68,6 +74,9 @@ describe("Digital Circulation client configuration",()=>{
       loansEnabled:false,
       readerEnabled:false,
       returnsEnabled:false,
+      renewalsEnabled:false,
+      expiryEnabled:false,
+      expiryIntervalMs:300000,
     });
     expect(JSON.stringify(diag)).not.toMatch(/secret|password|token|DATABASE_URL|CLIENT/i);
   });
