@@ -9,7 +9,7 @@
 - Plugin source commit: `9414f48093416f37726f8cf6e793bfaef94f9cae`
 - Plugin tag: `v0.4.3`
 - EbookContent version: `0.1.2`
-- First documentation commit: `PENDING`
+- First documentation commit: `ef092a519073769cd96d7ab9b1a59f315d055140`
 
 ## Publication assets
 
