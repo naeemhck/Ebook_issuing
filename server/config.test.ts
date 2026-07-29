@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { loadConfig } from "./config.js";
+import { initializeRuntimeEnvironment, loadConfig, runtimeConfigurationDiagnostics } from "./config.js";
 
 const base = { KOHA_API_URL:"http://koha.test/api/v1",KOHA_CLIENT_ID:"client",KOHA_CLIENT_SECRET:"secret",KOHA_USE_SIMULATED:"false",SESSION_SECRET:"1234567890123456",DATABASE_URL:"postgresql://u:p@localhost/db",PDF_STORAGE_MODE:"koha" };
 describe("PDF storage mode configuration",()=>{
@@ -79,5 +82,58 @@ describe("Digital Circulation client configuration",()=>{
       expiryIntervalMs:300000,
     });
     expect(JSON.stringify(diag)).not.toMatch(/secret|password|token|DATABASE_URL|CLIENT/i);
+  });
+});
+
+describe("managed production runtime environment",()=>{
+  function fixture(values: Record<string, string>) {
+    const directory = mkdtempSync(path.join(tmpdir(), "portal-runtime-config-"));
+    const file = path.join(directory, ".env");
+    writeFileSync(file, Object.entries(values).map(([key, value]) => `${key}=${value}`).join("\n"));
+    return { directory, file };
+  }
+  const managed = {
+    DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED: "true",
+    DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED: "true",
+    DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED: "true",
+    DIGITAL_CIRCULATION_PLUGIN_RETURNS_ENABLED: "true",
+    DIGITAL_CIRCULATION_PLUGIN_RENEWALS_ENABLED: "true",
+    DIGITAL_CIRCULATION_PLUGIN_EXPIRY_ENABLED: "false",
+    PDF_STORAGE_MODE: "koha",
+  };
+  it("makes the production env file authoritative only for managed keys",()=>{
+    const test = fixture(managed);
+    const env: NodeJS.ProcessEnv = {
+      ...base,
+      DATABASE_URL: "postgresql://process:process@localhost/process",
+      DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED: "false",
+      DIGITAL_CIRCULATION_PLUGIN_EXPIRY_ENABLED: "true",
+      PDF_STORAGE_MODE: "local",
+    };
+    try {
+      expect(initializeRuntimeEnvironment({ env, production:true, envFile:test.file })).toBe("production-env-file");
+      expect(env.DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED).toBe("true");
+      expect(env.DIGITAL_CIRCULATION_PLUGIN_EXPIRY_ENABLED).toBe("false");
+      expect(env.PDF_STORAGE_MODE).toBe("koha");
+      expect(env.DATABASE_URL).toBe("postgresql://process:process@localhost/process");
+    } finally { rmSync(test.directory, { recursive:true, force:true }); }
+  });
+  it("retains process-scoped flags for isolated tests",()=>{
+    const env: NodeJS.ProcessEnv = { ...base, NODE_ENV:"test", DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED:"true" };
+    expect(initializeRuntimeEnvironment({ env, production:false })).toBe("test-process-environment");
+    expect(loadConfig(env).digitalCirculationPluginRequestsEnabled).toBe(true);
+  });
+  it("fails production startup when a managed key is missing or invalid",()=>{
+    const missing = fixture({ ...managed, PDF_STORAGE_MODE:"" });
+    const invalid = fixture({ ...managed, DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED:"yes" });
+    try {
+      expect(()=>initializeRuntimeEnvironment({ env:{...base}, production:true, envFile:missing.file })).toThrow(/missing managed keys/);
+      const env: NodeJS.ProcessEnv = { ...base };
+      initializeRuntimeEnvironment({ env, production:true, envFile:invalid.file });
+      expect(()=>loadConfig(env)).toThrow(/DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED/);
+    } finally { rmSync(missing.directory,{recursive:true,force:true}); rmSync(invalid.directory,{recursive:true,force:true}); }
+  });
+  it("reports only the safe managed source",()=>{
+    expect(runtimeConfigurationDiagnostics(loadConfig({ ...base, NODE_ENV:"test" }))).toEqual({ managedSource:"test-process-environment" });
   });
 });

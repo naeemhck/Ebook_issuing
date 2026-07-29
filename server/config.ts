@@ -1,5 +1,46 @@
-import "dotenv/config";
+import { config as dotenvConfig } from "dotenv";
+import path from "node:path";
 import { z } from "zod";
+
+export const managedRuntimeKeys = [
+  "DIGITAL_CIRCULATION_PLUGIN_REQUESTS_ENABLED",
+  "DIGITAL_CIRCULATION_PLUGIN_LOANS_ENABLED",
+  "DIGITAL_CIRCULATION_PLUGIN_READER_ENABLED",
+  "DIGITAL_CIRCULATION_PLUGIN_RETURNS_ENABLED",
+  "DIGITAL_CIRCULATION_PLUGIN_RENEWALS_ENABLED",
+  "DIGITAL_CIRCULATION_PLUGIN_EXPIRY_ENABLED",
+  "PDF_STORAGE_MODE",
+] as const;
+
+type ManagedRuntimeKey = typeof managedRuntimeKeys[number];
+export type RuntimeConfigurationSource = "production-env-file" | "test-process-environment" | "process-environment";
+
+export function initializeRuntimeEnvironment(options: {
+  env?: NodeJS.ProcessEnv;
+  production?: boolean;
+  envFile?: string;
+} = {}): RuntimeConfigurationSource {
+  const env = options.env ?? process.env;
+  const production = options.production ?? env.PORTAL_RUNTIME_MODE === "production";
+  if (!production) return env.NODE_ENV === "test" ? "test-process-environment" : "process-environment";
+
+  const fileValues: Record<string, string | undefined> = {};
+  const result = dotenvConfig({
+    path: options.envFile ?? path.resolve(process.cwd(), ".env"),
+    processEnv: fileValues,
+    override: true,
+    quiet: true,
+  });
+  if (result.error) throw new Error("Production runtime configuration could not load its environment file.");
+  const missing = managedRuntimeKeys.filter(key => !fileValues[key]);
+  if (missing.length > 0) {
+    throw new Error(`Production runtime configuration is missing managed keys: ${missing.join(", ")}.`);
+  }
+  for (const key of managedRuntimeKeys) env[key] = fileValues[key];
+  return "production-env-file";
+}
+
+const runtimeConfigurationSource = initializeRuntimeEnvironment();
 
 const booleanValue = z.string().transform((value, ctx) => {
   if (value.toLowerCase() === "true") return true;
@@ -94,6 +135,7 @@ export type AppConfig = {
   kohaDigitalCirculationLoanRenewPath?: string;
   kohaDigitalCirculationExpiryPath?: string;
   kohaFileRequestTimeoutMs: number; kohaAllowedUploadCategory: string; kohaOauthRefreshSkewSeconds: number;
+  runtimeConfigurationSource?: RuntimeConfigurationSource;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -133,7 +175,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     kohaDigitalCirculationLoanRenewPath: value.KOHA_DIGITAL_CIRCULATION_LOAN_RENEW_PATH,
     kohaDigitalCirculationExpiryPath: value.KOHA_DIGITAL_CIRCULATION_EXPIRY_PATH,
     kohaFileRequestTimeoutMs: value.KOHA_FILE_REQUEST_TIMEOUT_MS, kohaAllowedUploadCategory: value.KOHA_ALLOWED_UPLOAD_CATEGORY,
-    kohaOauthRefreshSkewSeconds: value.KOHA_OAUTH_REFRESH_SKEW_SECONDS
+    kohaOauthRefreshSkewSeconds: value.KOHA_OAUTH_REFRESH_SKEW_SECONDS,
+    runtimeConfigurationSource: env === process.env
+      ? runtimeConfigurationSource
+      : (value.NODE_ENV === "test" ? "test-process-environment" : "process-environment"),
   };
 }
 
@@ -148,4 +193,8 @@ export function digitalCirculationFeatureFlagDiagnostics(config: AppConfig) {
     expiryEnabled: config.digitalCirculationPluginExpiryEnabled === true,
     expiryIntervalMs: config.digitalCirculationPluginExpiryIntervalMs ?? 300000,
   };
+}
+
+export function runtimeConfigurationDiagnostics(config: AppConfig) {
+  return { managedSource: config.runtimeConfigurationSource ?? (config.nodeEnv === "test" ? "test-process-environment" : "process-environment") };
 }

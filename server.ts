@@ -7,7 +7,7 @@ import crypto from "crypto";
 import path from "path";
 import { createServer as createViteServer } from "vite";
 import { EbookRequestStatus, Prisma } from "@prisma/client";
-import { digitalCirculationFeatureFlagDiagnostics, loadConfig, type AppConfig } from "./server/config.js";
+import { digitalCirculationFeatureFlagDiagnostics, loadConfig, runtimeConfigurationDiagnostics, type AppConfig } from "./server/config.js";
 import { KohaClient } from "./server/koha/KohaClient.js";
 import { KohaFileService } from "./server/koha/KohaFileService.js";
 import { KohaError } from "./server/koha/kohaErrors.js";
@@ -69,7 +69,7 @@ export async function createApp(config:AppConfig=loadConfig(),options:{memorySes
   const validateRequestMapping=async(ebook:any)=>{try{const metadata=await kohaFiles.getMetadata(ebook.kohaBiblioId);const shadow=await syncKohaShadow(metadata);return shadow.id===ebook.id;}catch(error){if(error instanceof KohaError&&["KOHA_ENDPOINT_NOT_FOUND","KOHA_MAPPING_UNAVAILABLE","KOHA_METADATA_INVALID","KOHA_CONTENT_INVALID"].includes(error.code))return false;throw error;}};
   const createKohaBackedRequestService=createKohaBackedEbookRequestServiceFactory({config,koha});
   const digitalCirculation=new KohaDigitalCirculationClient(config,koha);
-  console.info("DIGITAL_CIRCULATION_FEATURE_FLAGS", digitalCirculationFeatureFlagDiagnostics(config));
+  console.info("PORTAL_RUNTIME_CONFIGURATION", { ...digitalCirculationFeatureFlagDiagnostics(config), storage:"koha", expirySchedulerRunning:false, ...runtimeConfigurationDiagnostics(config) });
   const resolvePluginEntitlement=async(patron:SafePatronUser,loanId:string,ebookId?:string,validateMapping=validateLoanMapping):Promise<VerifiedAuthoritativeEntitlement|undefined>=>{
     const found=await loanRepository.findIssue(loanId);
     if(!found||!isPluginAuthoritativeLoan(found))return undefined;
@@ -89,7 +89,7 @@ export async function createApp(config:AppConfig=loadConfig(),options:{memorySes
   app.use(session({name:config.sessionCookieName,secret:config.sessionSecret,store,resave:false,saveUninitialized:false,cookie:{httpOnly:true,sameSite:"lax",secure:config.nodeEnv==="production",path:"/",maxAge:7200000}}));
   app.locals.databasePool=pool;
   const limiter=rateLimit({windowMs:900000,limit:config.nodeEnv==="test"?1000:10,handler:(_q,r)=>sendError(r,429,"RATE_LIMITED","Too many login attempts. Please try again later.")});
-  app.get("/api/health",async(_q,r,n)=>{try{await verifyDatabase();r.json({status:"ok",service:"koha-ebook-portal",database:"connected",storage:"koha",digitalCirculation:digitalCirculationFeatureFlagDiagnostics(config),authoritativeExpiryScheduler:app.locals.authoritativeExpiryState??{enabled:false,running:false,lastRun:null}});}catch(e){n(e);}});
+  app.get("/api/health",async(_q,r,n)=>{try{await verifyDatabase();const features=digitalCirculationFeatureFlagDiagnostics(config);const scheduler=app.locals.authoritativeExpiryState??{enabled:false,running:false,lastRun:null};r.json({status:"ok",service:"koha-ebook-portal",database:"connected",storage:"koha",digitalCirculation:features,authoritativeExpiryScheduler:scheduler,features:{requests:features.requestsEnabled,loans:features.loansEnabled,reader:features.readerEnabled,returns:features.returnsEnabled,renewals:features.renewalsEnabled,expiry:features.expiryEnabled},schedulers:{expiry:{enabled:scheduler.enabled,running:scheduler.running}},runtimeConfiguration:runtimeConfigurationDiagnostics(config)});}catch(e){n(e);}});
   app.get("/api/auth/me",(q,r)=>r.json({authenticated:!!q.session.user,user:q.session.user??null}));
   app.get("/api/capabilities",requirePatronOrLibrarian,(_q,r)=>r.json({catalogMode:"koha"}));
   app.post("/api/auth/patron/login",limiter,async(q,r,n)=>{const timing=new LoginTiming("PATRON");r.once("finish",()=>timing.response(r.statusCode));try{const b=await timing.measure("INPUT_VALIDATION",()=>login.parse(q.body));const user=await koha.authenticatePatron(b.cardnumber,b.password,timing);if(!user)return sendError(r,401,"INVALID_CREDENTIALS","The supplied Koha credentials are invalid.");try{await timing.measure("SESSION_REGENERATION",()=>regenerateSession(q));q.session.user=user;await timing.measure("SESSION_SAVE",()=>saveSession(q));}catch(error){return sendError(r,503,"SESSION_STORE_ERROR","Authentication succeeded, but the portal could not create a login session.");}return r.json({authenticated:true,user});}catch(e){n(e);}});
