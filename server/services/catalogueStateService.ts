@@ -81,16 +81,17 @@ export function mapLocalCatalogueRequests(items:Array<{
 export async function getCatalogueState(input:{
   patron:SafePatronUser;ebookId:string;biblioId:number;
   client:Pick<KohaDigitalCirculationClient,"listPatronDigitalRequests"|"listPatronDigitalLoans"> & Partial<Pick<KohaDigitalCirculationClient,"getLifecycleCapabilities">>;
-  pluginRequestsEnabled:boolean;pluginLoansEnabled:boolean;pluginReaderEnabled:boolean;pluginReturnsEnabled:boolean;pluginRenewalsEnabled:boolean;validateMapping:MappingValidator;
+  /** Read-only request state is independent from patron request creation. */
+  pluginRequestSyncEnabled:boolean;pluginLoansEnabled:boolean;pluginReaderEnabled:boolean;pluginReturnsEnabled:boolean;pluginRenewalsEnabled:boolean;validateMapping:MappingValidator;
 }):Promise<CatalogueStateDto>{
   const patronId=Number(input.patron.kohaPatronId);
   try{
     const [authoritativeRequests,loans]=await Promise.all([
-      input.pluginRequestsEnabled?listAllRequests(input.client,patronId):Promise.resolve([]),
+      input.pluginRequestSyncEnabled?listAllRequests(input.client,patronId):Promise.resolve([]),
       input.pluginLoansEnabled?syncAuthoritativeLoansForPatron(input.patron,{client:input.client,pluginReaderEnabled:input.pluginReaderEnabled,pluginReturnsEnabled:input.pluginReturnsEnabled,pluginRenewalsEnabled:input.pluginRenewalsEnabled,validateMapping:input.validateMapping}):Promise.resolve([]),
     ]);
-    const localRequests=input.pluginRequestsEnabled?[]:await prisma.ebookAccessRequest.findMany({where:{kohaPatronId:patronId},include:{ebook:true,issue:{select:{pluginRequestId:true}}},orderBy:{requestedAt:"desc"}});
-    const requests:KohaDigitalRequestListItem[]=input.pluginRequestsEnabled?authoritativeRequests:mapLocalCatalogueRequests(localRequests);
+    const localRequests=input.pluginRequestSyncEnabled?[]:await prisma.ebookAccessRequest.findMany({where:{kohaPatronId:patronId},include:{ebook:true,issue:{select:{pluginRequestId:true}}},orderBy:{requestedAt:"desc"}});
+    const requests:KohaDigitalRequestListItem[]=input.pluginRequestSyncEnabled?authoritativeRequests:mapLocalCatalogueRequests(localRequests);
     const issues=await prisma.ebookIssue.findMany({where:{kohaPatronId:patronId},orderBy:[{issuedAt:"desc"},{updatedAt:"desc"}]});
     const links=new Map(issues.map(issue=>[issue.id,issue.pluginRequestId]));
     const correlated=loans.map(loan=>({...loan,pluginRequestId:links.get(loan.reader_issue_id)}));

@@ -143,4 +143,12 @@ describe("Phase 5 authoritative lifecycle contracts", () => {
     expect(ui).toContain("Renewals used:");
     expect(ui).toContain("Return eBook");
   });
+
+  it("keeps authoritative catalogue request reads enabled when creation is disabled", () => {
+    const server = source("../../server.ts");
+    const catalogue = source("./catalogueStateService.ts");
+    expect(server).toContain("pluginRequestSyncEnabled:config.digitalCirculationPluginLoansEnabled");
+    expect(catalogue).toContain("input.pluginRequestSyncEnabled?listAllRequests");
+    expect(catalogue).not.toContain("input.pluginRequestsEnabled?listAllRequests");
+  });
 });

@@ -144,7 +144,7 @@ export async function createApp(config:AppConfig=loadConfig(),options:{memorySes
   app.get("/api/issues/check-active",requirePatron,async(q,r,n)=>{try{
     const user=q.session.user as SafePatronUser;const ebook=await ebookRepository.get(String(q.query.ebook_id??""));
     if(!ebook)return r.json({hasActive:false,ebookRegistered:false,catalogueState:{state:"STATE_UNAVAILABLE",label:"State unavailable",canRequest:false,canViewMyEbooks:false,dueAt:null,renewalCount:null}});
-    const state=await getCatalogueState({patron:user,ebookId:ebook.id,biblioId:ebook.kohaBiblioId,client:digitalCirculation,pluginRequestsEnabled:config.digitalCirculationPluginRequestsEnabled,pluginLoansEnabled:config.digitalCirculationPluginLoansEnabled,pluginReaderEnabled:config.digitalCirculationPluginReaderEnabled,pluginReturnsEnabled:config.digitalCirculationPluginReturnsEnabled,pluginRenewalsEnabled:config.digitalCirculationPluginRenewalsEnabled===true,validateMapping:validateLoanMapping});
+    const state=await getCatalogueState({patron:user,ebookId:ebook.id,biblioId:ebook.kohaBiblioId,client:digitalCirculation,pluginRequestSyncEnabled:config.digitalCirculationPluginLoansEnabled,pluginLoansEnabled:config.digitalCirculationPluginLoansEnabled,pluginReaderEnabled:config.digitalCirculationPluginReaderEnabled,pluginReturnsEnabled:config.digitalCirculationPluginReturnsEnabled,pluginRenewalsEnabled:config.digitalCirculationPluginRenewalsEnabled===true,validateMapping:validateLoanMapping});
     return r.json({hasActive:state.state==="LOAN_ACTIVE",issue:state.issue?issueJson(state.issue):undefined,ebookRegistered:true,ebook:ebookJson(ebook),catalogueState:{...state,issue:undefined}});
   }catch(e){n(e);}});
   const createRequest=createEbookRequestHandler({
