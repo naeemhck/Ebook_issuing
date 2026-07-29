@@ -86,6 +86,15 @@ function createMemoryDb(seed: {
     failNextWrite() { writeFail = true; },
     ebookAccessRequest: {
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) => requests.get(where.id) ?? null),
+      create: vi.fn(async ({ data }: { data: any }) => {
+        if (writeFail) throw new Error("write failed");
+        if (requests.has(data.id)) { const err: any = new Error("Unique constraint failed"); err.code = "P2002"; throw err; }
+        const ebook = [...requests.values()].find(row => row.ebookId === data.ebookId)?.ebook
+          ?? { id: data.ebookId, kohaBiblioId: 1, titleCache: "Plugin Title", authorCache: "Plugin Author", status: EbookStatus.ACTIVE, downloadAllowed: false };
+        const row = { ...data, issueId: null, ebook };
+        requests.set(row.id, row);
+        return row;
+      }),
       updateMany: vi.fn(async ({ where, data }: { where: { id: string; issueId: null }; data: { issueId: string } }) => {
         if (writeFail) throw new Error("write failed");
         const row = requests.get(where.id);
@@ -114,6 +123,12 @@ function createMemoryDb(seed: {
         requests.set(where.id, next);
         return next;
       }),
+    },
+    ebook: {
+      findUnique: vi.fn(async ({ where }: { where: { kohaBiblioId: number } }) =>
+        where.kohaBiblioId === 1
+          ? ([...requests.values()][0]?.ebook ?? { id: ebookId, kohaBiblioId: 1 })
+          : null),
     },
     ebookIssue: {
       findUnique: vi.fn(async ({ where }: { where: { pluginLoanId?: number; id?: string } }) => {
@@ -407,15 +422,22 @@ describe("authoritative loan synchronization", () => {
     })).rejects.toMatchObject({ diagnostic: "local_shadow_conflict" });
   });
 
-  it("rejects missing request, patron mismatch, and biblio mismatch", async () => {
+  it("recovers a missing authoritative request shadow but still rejects patron and biblio mismatches", async () => {
+    const recovered = createMemoryDb({ request: null });
     await expect(syncAuthoritativeLoansForPatron(patron, {
       client: clientFor([{
         loans: [upstream()],
         pagination: { page: 1, per_page: 100, total: 1, total_pages: 1 },
       }]).client,
-      db: createMemoryDb({ request: null }).api,
+      db: recovered.api,
       now,
-    })).rejects.toMatchObject({ diagnostic: "loan_request_shadow_missing" });
+    })).resolves.toHaveLength(1);
+    expect(recovered.requests.get(portalRequestId)).toMatchObject({
+      id: portalRequestId,
+      kohaPatronId: 50,
+      ebookId,
+      status: "APPROVED",
+    });
 
     await expect(syncAuthoritativeLoansForPatron(patron, {
       client: clientFor([{

@@ -262,9 +262,10 @@ function mapUpstreamFailure(code: string, retryable: boolean): LoanSyncError {
 
 async function resolveMappings(
   db: typeof prisma,
-  patronId: number,
+  patron: SafePatronUser,
   loans: KohaDigitalLoan[],
 ): Promise<PreparedShadow[]> {
+  const patronId = patronNumber(patron.kohaPatronId);
   const prepared: PreparedShadow[] = [];
   for (const upstream of loans) {
     if (upstream.patron_id !== patronId) {
@@ -275,15 +276,13 @@ async function resolveMappings(
       where: { id: upstream.portal_request_id },
       include: { ebook: true },
     });
-    if (!request) {
-      console.warn("KOHA_LOAN_SYNC_DIAGNOSTIC", { category: "loan_request_shadow_missing" });
-      throw new LoanSyncError("LOAN_MAPPING_INVALID", 409, "The loan mapping is invalid.", "loan_request_shadow_missing");
-    }
-    if (request.kohaPatronId !== patronId || request.kohaPatronId !== upstream.patron_id) {
+    const recovered = request ?? await recoverAuthoritativeRequestShadow(db, patron, upstream);
+    if (!recovered) throw new LoanSyncError("LOAN_MAPPING_INVALID", 409, "The loan mapping is invalid.", "loan_request_shadow_missing");
+    if (recovered.kohaPatronId !== patronId || recovered.kohaPatronId !== upstream.patron_id) {
       console.warn("KOHA_LOAN_SYNC_DIAGNOSTIC", { category: "loan_request_patron_mismatch" });
       throw new LoanSyncError("LOAN_MAPPING_INVALID", 409, "The loan mapping is invalid.", "loan_request_patron_mismatch");
     }
-    if (!request.ebook || request.ebook.kohaBiblioId !== upstream.biblio_id) {
+    if (!recovered.ebook || recovered.ebook.kohaBiblioId !== upstream.biblio_id) {
       console.warn("KOHA_LOAN_SYNC_DIAGNOSTIC", { category: "loan_biblio_mismatch" });
       throw new LoanSyncError("LOAN_MAPPING_INVALID", 409, "The loan mapping is invalid.", "loan_biblio_mismatch");
     }
@@ -295,7 +294,7 @@ async function resolveMappings(
       }
       if (
         existing.kohaPatronId !== patronId
-        || existing.ebookId !== request.ebookId
+        || existing.ebookId !== recovered.ebookId
         || (existing.pluginRequestId !== null && existing.pluginRequestId !== upstream.request_id)
       ) {
         console.warn("KOHA_LOAN_SYNC_DIAGNOSTIC", { category: "local_shadow_conflict" });
@@ -309,15 +308,52 @@ async function resolveMappings(
       // Timestamp-only drift (e.g. pre-normalization host-local parse) may refresh in-txn.
       if (
         existing.rowVersion === upstream.row_version
-        && !authoritativeIdentityEquals(existing, upstream, request.ebookId, patronId)
+        && !authoritativeIdentityEquals(existing, upstream, recovered.ebookId, patronId)
       ) {
         console.warn("KOHA_LOAN_SYNC_DIAGNOSTIC", { category: "local_shadow_conflict" });
         throw new LoanSyncError("LOAN_MAPPING_INVALID", 409, "The loan mapping is invalid.", "local_shadow_conflict");
       }
     }
-    prepared.push({ upstream, request, existing });
+    prepared.push({ upstream, request: recovered, existing });
   }
   return prepared;
+}
+
+async function recoverAuthoritativeRequestShadow(
+  db: typeof prisma,
+  patron: SafePatronUser,
+  upstream: KohaDigitalLoan,
+): Promise<RequestWithEbook | null> {
+  const patronId = patronNumber(patron.kohaPatronId);
+  if (upstream.patron_id !== patronId) return null;
+  const ebook = await db.ebook.findUnique({ where: { kohaBiblioId: upstream.biblio_id } });
+  if (!ebook) return null;
+  try {
+    const created = await db.ebookAccessRequest.create({
+      data: {
+        id: upstream.portal_request_id,
+        ebookId: ebook.id,
+        kohaPatronId: patronId,
+        patronCardnumberSnapshot: patron.cardnumber,
+        patronNameSnapshot: `${patron.firstname} ${patron.surname}`.trim() || null,
+        patronCategoryCodeSnapshot: patron.categoryCode || null,
+        departmentSnapshot: patron.department || null,
+        branchCodeSnapshot: patron.branchCode || null,
+        status: "APPROVED",
+        requestedAt: parseTimestamp(upstream.created_at),
+        approvedAt: parseTimestamp(upstream.started_at),
+      },
+      include: { ebook: true },
+    });
+    console.info("KOHA_LOAN_SYNC_DIAGNOSTIC", { category: "authoritative_request_shadow_recovered", loanId: upstream.loan_id });
+    return created;
+  } catch (error: any) {
+    if (error?.code !== "P2002") throw error;
+    return await db.ebookAccessRequest.findUnique({
+      where: { id: upstream.portal_request_id },
+      include: { ebook: true },
+    });
+  }
 }
 
 function shadowWriteData(upstream: KohaDigitalLoan, request: RequestWithEbook, patronId: number): Prisma.EbookIssueUncheckedCreateInput {
@@ -367,7 +403,7 @@ export async function syncAuthoritativeLoansForPatron(
   }
 
   const upstreamLoans = await fetchAllAuthoritativeLoans(dependencies.client, patronId, createId);
-  const prepared = await resolveMappings(db, patronId, upstreamLoans);
+  const prepared = await resolveMappings(db, patron, upstreamLoans);
 
   const upstreamIds = new Set(upstreamLoans.map(loan => loan.loan_id));
   const stale = await db.ebookIssue.findMany({

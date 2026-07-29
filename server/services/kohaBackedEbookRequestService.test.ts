@@ -404,16 +404,19 @@ describe("KohaBackedEbookRequestService local reconciliation", () => {
     expect(test.repository.findByPortalRequestId).toHaveBeenCalledTimes(2);
   });
 
-  it("does not create a second pending row when a conflicting legacy shadow exists", async () => {
+  it("creates the exact authoritative shadow when an older pending row exists", async () => {
     const legacyId = "34652d56-8f52-44dd-9790-c9e28867dd11";
     const test = setup({ existing: shadow(legacyId) });
     await expect(test.service.createRequest(command)).resolves.toMatchObject({
-      ok: false,
-      code: "LOCAL_RECONCILIATION_FAILED",
-      retryable: true,
+      ok: true,
+      localRequest: { id: command.portalRequestId },
     });
-    expect(test.createPending).not.toHaveBeenCalled();
-    expect(test.rows.size).toBe(1);
+    expect(test.createPending).toHaveBeenCalledWith(expect.objectContaining({
+      portalRequestId: command.portalRequestId,
+      patronId: command.patronId,
+      ebookId: command.ebookId,
+    }));
+    expect(test.rows.size).toBe(2);
   });
 
   it.each([

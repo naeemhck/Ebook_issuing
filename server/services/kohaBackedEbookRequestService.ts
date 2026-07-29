@@ -350,15 +350,11 @@ export class KohaBackedEbookRequestService {
       return { local: existing, repaired: false };
     }
 
-    const otherPending = await this.dependencies.localRequests.findPendingByPatronAndEbook(
-      authoritative.patronId,
-      ebookId,
-    );
-    if (otherPending) {
-      this.assertCompatible(otherPending, authoritative, ebookId);
-      return { local: otherPending, repaired: false };
-    }
-
+    // A pending request for the same patron/title is not proof that it is this
+    // authoritative request.  The plugin's portal_request_id is the binding
+    // identity.  Reusing an older pending row here strands the newly-created
+    // Koha request without its local shadow and later loan synchronization
+    // must fail closed.  Create the exact authoritative shadow instead.
     try {
       const created = await this.dependencies.localRequests.createPending({
         portalRequestId: authoritative.portalRequestId,
