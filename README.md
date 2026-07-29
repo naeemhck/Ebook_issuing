@@ -1,132 +1,102 @@
-# Koha-integrated eBook portal
+# Koha Digital Circulation Student Portal
 
-React 19, Vite, TypeScript, Express, Prisma, and PostgreSQL portal for Koha 26.05. Node.js 20+ and PostgreSQL 15+ are required. Koha remains the source of truth for patrons, authentication, status, categories, and bibliographic metadata. PostgreSQL stores only portal records and limited issue-time patron snapshots; PDF/EPUB files remain in protected filesystem storage.
+## Project overview
 
-## Developer Handoff
+This repository contains the Student Portal for the Koha Digital Circulation system. It provides the patron-facing catalogue, request, loan, and protected-reader experience while Koha and the Digital Circulation plugin remain authoritative for digital lifecycle state.
 
-For a complete teammate continuation guide (fresh Windows setup, architecture, Prisma shadow fields, feature flags, safety rules, and Phase 4A reader entitlement), see:
+## Main features
 
-[`docs/TEAMMATE_HANDOFF.md`](docs/TEAMMATE_HANDOFF.md) · [`docs/PHASE4A_AUTHORITATIVE_READER_ENTITLEMENT.md`](docs/PHASE4A_AUTHORITATIVE_READER_ENTITLEMENT.md)
+- eBook catalogue
+- Student authentication
+- Digital access requests
+- My eBooks
+- Protected PDF reader
+- Patron renewal
+- Patron return
+- Koha-authoritative request and loan synchronization
 
-Related plugin repository and required release: [Koha_Digital_Circulation_Plugin](https://github.com/naeemhck/Koha_Digital_Circulation_Plugin) / [v0.2.0-rc7](https://github.com/naeemhck/Koha_Digital_Circulation_Plugin/releases/tag/v0.2.0-rc7). Active portal branch: `feature/koha-backed-request-orchestration`.
+## Required components
 
-## Database setup
+- Koha
+- [Digital Circulation plugin v0.4.3](https://github.com/naeemhck/Koha_Digital_Circulation_Plugin/releases/tag/v0.4.3)
+- EbookContent plugin v0.1.2
+- PostgreSQL 15 or later
+- Node.js 20 or later
 
-Create separate development and test databases and roles with only the permissions they require. Copy `.env.example` to `.env`, set `DATABASE_URL` for development and `TEST_DATABASE_URL` for automated database tests, and set a strong `SESSION_SECRET`. Never point `TEST_DATABASE_URL` at development or production: database integration tests may clear test data.
+## Repository status
 
-```text
-npm install
+- Canonical branch: `feature/phase5-authoritative-loan-lifecycle`
+- Completed handover commit baseline: `ab9eb5e0a6a95ab772d809f93d49bafbb29dc107`
+- Automatic expiry: intentionally disabled
+- Native Koha physical circulation: separate from Digital Circulation
+
+Documentation-cleanup commits follow the completed handover baseline; they do not change the accepted application release or verified production-code baseline. The canonical [portal source](https://github.com/naeemhck/Ebook_issuing/tree/feature/phase5-authoritative-loan-lifecycle) remains on the branch above.
+
+## Safe setup overview
+
+Create separate development and test PostgreSQL databases. Never use a production database for local setup or automated testing.
+
+```powershell
+git clone https://github.com/naeemhck/Ebook_issuing.git
+cd Ebook_issuing
+git checkout feature/phase5-authoritative-loan-lifecycle
+npm ci
+Copy-Item .env.example .env
 npm run prisma:generate
-npm run prisma:migrate:dev -- --name initial_portal_database
+npm run prisma:migrate:deploy
+npm run build
 npm run dev
 ```
 
-Production deploys should run `npm run prisma:migrate:deploy` after a verified backup. Use `npm run prisma:studio` only from a trusted administrative environment.
+Replace every placeholder in the local `.env` through a secure administrative process before starting the portal. Keep `DATABASE_URL` and `TEST_DATABASE_URL` distinct, and ensure the test database name clearly identifies it as a test database. For configuration and release controls, use the [Administrator Guide](docs/final-closeout/ADMINISTRATOR_GUIDE.md). For deployment, backup, verification, and rollback requirements, use [Deployment and Rollback](docs/final-closeout/DEPLOYMENT_AND_ROLLBACK.md).
 
-The `portal_sessions` table is created by the versioned migration and used by `connect-pg-simple`; sessions therefore survive application restarts. Changing `SESSION_TABLE_NAME` requires a corresponding reviewed migration. Normal runtime fails closed if PostgreSQL is unavailable and never falls back to MemoryStore. MemoryStore exists only for isolated unit tests.
+## Documentation index
 
-## Legacy JSON migration
+### Project and acceptance
 
-Back up PostgreSQL and retain `data-store.json`, then run:
+- [Project Status](docs/final-closeout/PROJECT_STATUS.md)
+- [Project Acceptance](docs/final-closeout/PROJECT_ACCEPTANCE.md)
 
-```text
-npm run db:import-legacy:dry
-npm run db:import-legacy
-```
+### Architecture and security
 
-The importer validates rows, ignores legacy configuration/secrets, upserts eBooks by Koha biblio ID, reports invalid/skipped rows, and creates a timestamped source backup before writes. Runtime code never reads or modifies the JSON file.
+- [Architecture](docs/final-closeout/ARCHITECTURE.md)
+- [Security and Data Boundaries](docs/final-closeout/SECURITY_AND_DATA_BOUNDARIES.md)
+- [Known Limitations](docs/final-closeout/KNOWN_LIMITATIONS.md)
 
-## Authentication and jobs
+### Installation and operations
 
-Patron and librarian authentication remains Koha-backed. OAuth2 service credentials locate patrons and call Koha's narrowly permissioned `/auth/password/validation` operation; librarian credentials continue to use the configured Basic-auth staff verification adapter. Submitted passwords are never persisted. Successful authentication is held in the PostgreSQL-backed Express session.
+- [Administrator Guide](docs/final-closeout/ADMINISTRATOR_GUIDE.md)
+- [Plugin Integration](docs/final-closeout/PLUGIN_INTEGRATION.md)
+- [Deployment and Rollback](docs/final-closeout/DEPLOYMENT_AND_ROLLBACK.md)
+- [Operations Runbook](docs/final-closeout/OPERATIONS_RUNBOOK.md)
+- [Startup Environment Hardening](docs/final-closeout/STARTUP_ENVIRONMENT_HARDENING.md)
 
-When `ISSUE_EXPIRY_JOB_ENABLED=true`, a non-overlapping job expires overdue issues, revokes reader sessions, and records access events at `ISSUE_EXPIRY_JOB_INTERVAL_MS`. Stream validation independently checks issue and reader-session expiry. Multi-instance production will require a distributed scheduler/leader lock.
+### Librarian and patron workflows
 
-## Validation and migration checklist
+- [Librarian Guide](docs/final-closeout/LIBRARIAN_GUIDE.md)
+- [Patron Workflow](docs/final-closeout/PATRON_WORKFLOW.md)
+- [Digital Lifecycle Guide](docs/final-closeout/DIGITAL_LIFECYCLE_GUIDE.md)
 
-- Verify a current PostgreSQL backup and restore procedure.
-- Confirm `DATABASE_URL` and `TEST_DATABASE_URL` name different databases.
-- Run `npm run prisma:generate`.
-- Review `prisma/migrations/*/migration.sql`, including constraints and partial indexes.
-- Run `npm run prisma:migrate:dev -- --name initial_portal_database` locally.
-- Run the legacy dry run, review all skipped/error counts, then import.
-- Run `npm run lint`, `npm test`, and `npm run build`.
-- Test `/api/health` and librarian-only `/api/admin/database/health`.
-- Restart the server and verify session/eBook/issue persistence.
-- In production, back up first and run `npm run prisma:migrate:deploy`.
+### Testing and reports
 
-## Troubleshooting
+- [Testing Summary](docs/final-closeout/TESTING_SUMMARY.md)
+- [Reports Guide](docs/final-closeout/REPORTS_GUIDE.md)
 
-- Cannot connect: verify PostgreSQL is running, hostname/port/firewall are correct, and the role can connect to the selected database.
-- Migration failure: stop, retain the error, restore if necessary, and inspect migration history; do not manually mark a failed migration successful without reconciliation.
-- Session table missing: apply migrations and confirm `SESSION_TABLE_NAME` matches the migrated table.
-- Prisma client not generated: run `npm run prisma:generate` after installing dependencies or changing the schema.
-- Legacy validation errors: run the dry mode, correct or explicitly exclude invalid source rows, and rerun; rows are never silently discarded.
+### Release and publication
 
-## Protected PDF reader
+- [Release Notes](docs/final-closeout/RELEASE_NOTES.md)
+- [Publication Manifest](docs/final-closeout/PUBLICATION_MANIFEST.md)
 
-Koha owns protected PDF uploads and validates their type, privacy, permanence,
-category, and current mapping. The portal stores only safe mapping metadata and
-never accepts or reads protected content from its filesystem.
+## Official repositories and release
 
-PDF.js uses its Vite-bundled local worker and loads `/api/reader/:issueId/document` with the portal cookie plus an `Authorization: Bearer` reader token. The token is held only in React memory and only its SHA-256 hash is stored. The protected route supports single HTTP byte ranges, caps each range, sends no-store/nosniff headers, and slides idle expiry at most once per 30 seconds without exceeding issue expiry. Reading progress is restored from PostgreSQL and saved through the ownership-checked progress endpoint.
+- [Digital Circulation plugin v0.4.3 release](https://github.com/naeemhck/Koha_Digital_Circulation_Plugin/releases/tag/v0.4.3)
+- [Student Portal canonical branch](https://github.com/naeemhck/Ebook_issuing/tree/feature/phase5-authoritative-loan-lifecycle)
 
-## My eBooks loan lifecycle
+## Important security note
 
-Authenticated patrons can open `/my-ebooks` to view active, expired, returned,
-and unavailable digital issues. `GET /api/loans/my` derives state server-side
-from the portal issue record and current backing-file validity. An early return
-uses `POST /api/loans/:loanId/return`, is idempotent, and immediately revokes
-reader sessions. Token, stream, and progress access all re-check the issue owner,
-return/expiry state, and eBook validity. See
-`docs/MY_EBOOKS_LOAN_LIFECYCLE_MANUAL_VALIDATION.md` for live acceptance steps.
+- Production `.env` files are not included in this repository.
+- Credentials must be transferred separately through an approved secure channel.
+- Protected PDFs must not be placed in public portal folders.
+- Manual SQL must not be used for Digital Circulation lifecycle operations.
 
-## eBook Administration Dashboard
-
-Authenticated librarians can use `/admin/ebooks` for paginated digital-loan
-oversight, safe lifecycle details, audited access revocation, and controlled
-restoration. All `/api/admin/loans...` routes reuse the server-side librarian
-session and return explicit operational DTOs without content paths, tokens,
-credentials, or raw Koha/database objects. Apply the additive Prisma audit-enum
-migration before enabling the dashboard in a deployed environment. See
-`docs/EBOOK_ADMIN_DASHBOARD_MANUAL_VALIDATION.md` for acceptance steps.
-
-For a blank canvas or worker error, verify the generated `pdf.worker.min.mjs` asset and CSP. For range failures inspect the Koha-backed 206/416 headers. Reader-token, issue-expired, or content-missing errors require reopening the active issue after correcting the underlying Koha mapping.
-
-## Koha-backed eBook content
-
-`PDF_STORAGE_MODE=koha` is required. Missing, `local`, misspelled, or unsupported values fail startup; there is no storage fallback. The backend validates Koha plugin metadata, maintains a metadata-only `Ebook` shadow row, and streams full/HEAD/range responses from Koha through the existing authenticated reader endpoint. OAuth tokens are backend-memory-only, refreshed before expiry, shared across range requests, and retried once after an upstream 401. The browser never receives Koha credentials or a direct Koha content URL.
-
-Protected eBook content is stored and managed in Koha. Portal PDF upload, file-status, local storage administration, and filesystem streaming are not supported. Librarians manage uploads, category, privacy, permanence, mapping, activation, replacement, and service-account authorization in Koha. The portal enforces loans and reader authorization before proxying protected content through its same-origin endpoint.
-
-Legacy local-mode rows are suspended by migration and cannot grant reader access. They require a current valid Koha `EBOOK_PDF` mapping before the portal can reactivate them. No local file is converted or trusted automatically. See `docs/KOHA_ONLY_STORAGE_MIGRATION.md` and `docs/KOHA_PORTAL_MANUAL_VALIDATION.md`.
-
-## Browser end-to-end tests
-
-Set `TEST_DATABASE_URL` to a separate database whose name clearly contains
-`test`. The E2E runner refuses missing, shared, or ambiguously named test
-databases, applies pending migrations, reseeds deterministic portal data, and
-forces simulated Koha metadata with deterministic PostgreSQL fixtures.
-
-Install the browser once with `npx playwright install chromium`, then run
-`npm run test:e2e` or `npm run test:e2e:headed`. The suite starts and stops its
-own server on port 3100. It clears portal records only in the validated test
-database.
-
-## Continuous integration
-
-GitHub Actions validates every push, pull request, and manual run with Node.js
-20 and PostgreSQL 16. CI uses `npm ci`, migrates only the ephemeral
-`portal_ci_test` database, runs lint/type-checking, the unit and integration
-suite, two clean Chromium E2E passes, the production build, and
-`git diff --check`. The placeholder development URL is deliberately different
-from `TEST_DATABASE_URL` so the E2E database guard remains active; no external
-Koha or database credentials are used.
-
-Run the same checks locally with `npm ci`, `npm run lint`, `npm test`, two
-`npm run test:e2e` passes, `npm run build`, and `git diff --check`. Playwright
-traces, screenshots, videos, and the HTML report are uploaded by CI only after
-a failure and retained for seven days. Local failure output appears under
-`test-results/` and `playwright-report/`.
-
-Hiding download and print controls is not full DRM and cannot prevent screenshots or all copying. PDF.js, local protected storage, and access checks are implemented; object storage, production deployment, malware scanning, EPUB support, and multi-instance scheduling remain later phases. This project is not production-ready.
+Environment files, database exports, raw logs, patron data, protected-content paths, and operational backups are private artifacts. Use normal portal and plugin interfaces for lifecycle work.

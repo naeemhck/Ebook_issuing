@@ -1,6 +1,8 @@
 # Plugin Integration
 
-The portal integrates with Digital Circulation plugin `v0.4.3` at schema stamp `1:0.4.3`. The plugin source release is commit `9414f48093416f37726f8cf6e793bfaef94f9cae`, tagged `v0.4.3`. EbookContent `v0.1.2` provides protected-content delivery integration.
+[Back to the documentation index](../../README.md)
+
+The Student Portal integrates with the [Digital Circulation plugin `v0.4.3`](https://github.com/naeemhck/Koha_Digital_Circulation_Plugin/releases/tag/v0.4.3) at schema stamp `1:0.4.3`. The plugin source release is commit `9414f48093416f37726f8cf6e793bfaef94f9cae`, tagged `v0.4.3`. The EbookContent plugin `v0.1.2` provides protected-content delivery integration.
 
 The plugin is authoritative for requests, loans, and events. The portal holds synchronized shadows for presentation and patron workflow.
 

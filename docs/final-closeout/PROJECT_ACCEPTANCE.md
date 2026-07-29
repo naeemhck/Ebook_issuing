@@ -1,5 +1,7 @@
 # Project Acceptance
 
+[Back to the documentation index](../../README.md)
+
 ## Accepted capabilities
 
 - Patron request submission with librarian approval or rejection

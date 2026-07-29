@@ -1,6 +1,8 @@
 # Architecture
 
-The student portal presents catalogue, request, loan, reader, return, and renewal workflows. The Koha Digital Circulation plugin is authoritative for digital requests, loans, and lifecycle events. EbookContent `v0.1.2` supplies protected-content integration.
+[Back to the documentation index](../../README.md)
+
+The Student Portal presents catalogue, request, loan, protected reader, return, and renewal workflows. The Digital Circulation plugin is authoritative for digital requests, loans, and lifecycle events. The EbookContent plugin `v0.1.2` supplies protected-content integration.
 
 ## Data flow
 

@@ -1,5 +1,7 @@
 # Koha Digital Circulation Project Status
 
+[Back to the documentation index](../../README.md)
+
 ## Accepted release
 
 - Portal production code commit: `c9a6a3badf22bb8ae0d0694aaf4348d3472c9b7d`

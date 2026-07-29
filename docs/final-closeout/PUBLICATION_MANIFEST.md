@@ -1,5 +1,7 @@
 # Publication Manifest
 
+[Back to the documentation index](../../README.md)
+
 ## Source identities
 
 - Portal production code baseline: `c9a6a3badf22bb8ae0d0694aaf4348d3472c9b7d`

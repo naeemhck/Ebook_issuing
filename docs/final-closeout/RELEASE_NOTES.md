@@ -1,5 +1,7 @@
 # Digital Circulation v0.4.3 Release Notes
 
+[Back to the documentation index](../../README.md)
+
 ## Release identifiers
 
 - Plugin version and tag: `v0.4.3`

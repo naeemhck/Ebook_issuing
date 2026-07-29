@@ -1,5 +1,7 @@
 # Digital Lifecycle Guide
 
+[Back to the documentation index](../../README.md)
+
 ## Request states
 
 A patron request is created in the authoritative plugin and correlated to its portal shadow by exact `portal_request_id`. A librarian approves or rejects it.

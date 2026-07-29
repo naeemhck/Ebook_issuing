@@ -1,5 +1,7 @@
 # Testing Summary
 
+[Back to the documentation index](../../README.md)
+
 Verified results for the accepted release:
 
 - Focused request and synchronization tests: **80 passed**

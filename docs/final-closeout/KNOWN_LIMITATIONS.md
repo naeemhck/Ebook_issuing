@@ -1,5 +1,7 @@
 # Known Limitations
 
+[Back to the documentation index](../../README.md)
+
 - Automatic expiry is intentionally disabled in the accepted production configuration.
 - Protected files are available for online reading only; download remains blocked.
 - Portal actions depend on both portal and plugin feature settings.
